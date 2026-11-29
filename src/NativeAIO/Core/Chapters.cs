@@ -33,7 +33,7 @@ namespace NativeAIO.Core
             SeekIdId = 0x53AB, SeekPosId = 0x53AC, ChaptersId = 0x1043A770, EditionId = 0x45B9, AtomId = 0xB6,
             StartId = 0x91, HiddenId = 0x98, DisplayId = 0x80, StringId = 0x85, ClusterId = 0x1F43B675;
 
-        static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        static readonly HttpClient Http = Link.NewClient(20); // connexions non gardées indéfiniment
 
         // ---- Lecture ----
 

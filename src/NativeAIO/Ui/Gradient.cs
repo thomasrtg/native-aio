@@ -10,8 +10,14 @@ namespace NativeAIO.Ui
 {
     static class Gradient
     {
+        // Nombre d'arrêts de couleur. La TV (DALi) fait du dégradé une petite image d'environ
+        // 3 points par intervalle entre arrêts, 128 au plus, étirée sur la vue : avec 9 arrêts,
+        // 24 points pour tout le voile, d'où des marches visibles en pause dans le lecteur
+        // (photo de l'auteur, 2026-11-29). 49 arrêts : 128 points, le plus fin possible.
+        const int Stops = 49;
+
         // De gauche à droite (horizontal) ou de haut en bas. L'opacité suit alpha(t), t de 0 à 1,
-        // approchée par 9 arrêts de couleur ; shade : gris de la couleur (0 : noir).
+        // approchée par Stops arrêts de couleur ; shade : gris de la couleur (0 : noir).
         // radius : coins arrondis du voile, pour qu'il épouse une image arrondie (calendrier).
         public static View Make(Position at, Size size, bool horizontal, Func<float, float> alpha, float shade = 0f, float radius = 0f) =>
             Make(at, size, horizontal, alpha, new Color(shade, shade, shade, 1f), radius);
@@ -19,7 +25,7 @@ namespace NativeAIO.Ui
         // Même dégradé dans une couleur donnée (fond d'un panneau, teinté par le thème).
         public static View Make(Position at, Size size, bool horizontal, Func<float, float> alpha, Color color, float radius = 0f)
         {
-            const int stops = 9;
+            const int stops = Stops;
             var offsets = new PropertyArray();
             var colors = new PropertyArray();
             for (int i = 0; i < stops; i++)
@@ -44,7 +50,7 @@ namespace NativeAIO.Ui
         // alpha(t) du centre (t = 0) au bord (t = 1), transparent au-delà.
         public static View Radial(Position at, Size size, Vector2 center, float radius, Color color, Func<float, float> alpha)
         {
-            const int stops = 9;
+            const int stops = Stops;
             var offsets = new PropertyArray();
             var colors = new PropertyArray();
             for (int i = 0; i < stops; i++)

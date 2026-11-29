@@ -726,6 +726,13 @@ namespace NativeAIO.Screens
                 Probe.Log("player", $"version {versions.IndexOf(source) + 1}/{versions.Count} refusée par la TV ; suivante proposée : "
                     + (refusedNext != null ? (versions.IndexOf(refusedNext) + 1).ToString() : "aucune"));
             }
+            else
+            {
+                // Peut-être le serveur (coupé, ou redémarré : liens de la liste périmés) : la liste
+                // gardée de ce titre n'est plus reprise, et la liaison est vérifiée (Core/Link.cs).
+                Library.Forget(target.Id);
+                Link.Failed();
+            }
             HideCard();
             PaintEnding();
             loaderStreak.Stop();

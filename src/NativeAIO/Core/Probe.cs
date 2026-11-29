@@ -247,13 +247,21 @@ namespace NativeAIO.Core
                             return "ok";
                         }));
                         break;
+                    case "/link":
+                        // Coupure simulée du serveur pendant S secondes (bandeau, essais, retour) :
+                        // les demandes de l'application échouent comme sans réponse, le serveur
+                        // n'est pas touché. Le lecteur vidéo, lui, n'est pas coupé.
+                        if (!int.TryParse(q["down"], out int down) || down <= 0 || down > 600) { res.StatusCode = 400; await Send(res, "paramètre down (1 à 600 s) manquant"); break; }
+                        Link.Fake(down);
+                        await Send(res, "ok");
+                        break;
                     case "/quit":
                         await Send(res, "ok");
                         ui.Post(_ => App.Current.Exit(), null);
                         break;
                     default:
                         res.StatusCode = 404;
-                        await Send(res, "/metrics /events?since=N /key?k=Down /shot /gc /reset /quit /open?id= /play?id=&max= /home /crash /text?v=");
+                        await Send(res, "/metrics /events?since=N /key?k=Down /shot /gc /reset /quit /open?id= /play?id=&max= /home /crash /text?v= /link?down=S");
                         break;
                 }
             }

@@ -140,7 +140,8 @@ namespace NativeAIO.Screens
             entries.Clear();
             ids.Clear();
             offset = total = 0;
-            failed = refreshing = false;
+            // Page encore attendue : ancienne liste, réponse ignorée (gen) ; voir PosterGrid.Clear.
+            failed = refreshing = loading = false;
             r = c = wantCol = 0;
             SetScroll(0, false);
             Relayout(false);
@@ -359,15 +360,18 @@ namespace NativeAIO.Screens
         {
             switch (key)
             {
+                // Comme Découvrir et les Favoris : OK change le choix, Gauche va à la barre latérale.
                 case "Left":
-                    if (pills.Move(-1)) { Load(); return true; }
                     return false; // barre latérale
                 case "Right":
-                    if (pills.Move(1)) Load(); else App.Current.KeyIgnored();
+                    App.Current.KeyIgnored();
                     return true;
-                case "Down":
                 case "Return":
                 case "KP_Enter":
+                    pills.Next();
+                    Load();
+                    return true;
+                case "Down":
                     if (rows.Count > 0) { inGrid = true; r = 0; c = Math.Min(wantCol, rows[0].Tiles.Count - 1); Paint(); }
                     else if (failed) LoadPage();
                     else App.Current.KeyIgnored();

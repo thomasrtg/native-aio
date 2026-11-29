@@ -17,12 +17,13 @@ namespace NativeAIO
     class App : NUIApplication
     {
         public const string DisplayName = "Native AIO"; // nom affiché (module 15)
-        public const string AppVersion = "1.2.0"; // à garder égale à celle de tizen-manifest.xml
+        public const string AppVersion = "1.2.1"; // à garder égale à celle de tizen-manifest.xml
         public static new App Current { get; private set; }
 
         Navigator nav;
         Measure measure;
         Sidebar sidebar;
+        LinkBanner linkBanner;
 
         protected override void OnCreate()
         {
@@ -53,6 +54,13 @@ namespace NativeAIO
             win.Add(sidebar.View);
             nav.Changed += () => sidebar.Sync(nav.Top);
             Probe.Boot("fond et barre latérale posés");
+
+            // Liaison avec le serveur : bandeau en haut tant qu'il ne répond plus, puis tout
+            // repart à neuf à son retour (Core/Link.cs).
+            Link.Init();
+            linkBanner = new LinkBanner();
+            win.Add(linkBanner.View);
+            nav.Changed += () => linkBanner.Sync(nav.Top);
 
             // Thème changé (autre utilisateur, réglages relus sur le serveur) : fond de la
             // fenêtre et rond du profil repeints. Pas pendant une lecture : la fenêtre y est
@@ -231,6 +239,7 @@ namespace NativeAIO
         {
             nav.ApplyTexts();
             sidebar.ApplyTexts();
+            linkBanner.ApplyTexts();
             measure.ApplyTexts();
         }
 

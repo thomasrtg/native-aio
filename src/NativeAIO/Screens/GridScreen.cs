@@ -206,17 +206,20 @@ namespace NativeAIO.Screens
                 }
             switch (key)
             {
+                // Comme Découvrir (demande de l'auteur, 2026-11-29) : OK change le choix, Gauche et
+                // Droite quittent les pastilles (barre latérale, bouton qui suit).
                 case "Left":
-                    if (pills.Move(-1)) { Reload(); return true; }
                     return LeftEdge();
                 case "Right":
-                    if (pills.Move(1)) Reload();
-                    else if (extra != null) { onExtra = true; Paint(); }
+                    if (extra != null) { onExtra = true; Paint(); }
                     else App.Current.KeyIgnored();
                     return true;
-                case "Down":
                 case "Return":
                 case "KP_Enter":
+                    pills.Next();
+                    Reload();
+                    return true;
+                case "Down":
                     if (grid.Count > 0) { inGrid = true; Paint(); }
                     else if (grid.Failed) grid.Retry();
                     else App.Current.KeyIgnored();

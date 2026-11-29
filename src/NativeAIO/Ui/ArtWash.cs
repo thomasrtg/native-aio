@@ -43,6 +43,13 @@ namespace NativeAIO.Ui
         // Adresse de l'image d'où l'arrière-plan est tiré ; rien pour une personne (sa photo).
         public static string UrlOf(Item it) => it == null || it.Type == "Person" ? null : Library.Backdrop(it, 300) ?? Library.Poster(it, 160);
 
+        // Arrière-plan du titre déjà calculé : il peut s'afficher sans attendre.
+        public static bool Ready(Item it)
+        {
+            string url = UrlOf(it);
+            return url != null && made.TryGetValue(url, out string f) && File.Exists(f);
+        }
+
         // done(fichier à étirer sur l'écran, vrai s'il faut l'assombrir : repli), ou rien si le
         // titre n'a pas d'image. Appelé sur le fil d'interface.
         public static void Request(Item it, Func<int> priority, Action<string, bool> done)
@@ -61,6 +68,7 @@ namespace NativeAIO.Ui
                 var sw = Stopwatch.StartNew();
                 byte[] px = null;
                 int w = 0, h = 0, bpp = 0;
+                string odd = null; // format de points non prévu : repli pour cette image seulement
                 try
                 {
                     using (PixelBuffer pb = ImageLoading.LoadImageFromFile(path, new Size2D(GridW, GridH), FittingModeType.ScaleToFill, SamplingModeType.BoxThenLinear, true))
@@ -70,9 +78,10 @@ namespace NativeAIO.Ui
                             w = (int)pb.GetWidth();
                             h = (int)pb.GetHeight();
                             PixelFormat f = pb.GetPixelFormat();
-                            bpp = f == PixelFormat.RGB888 ? 3 : f == PixelFormat.RGBA8888 ? 4 : 0;
-                            if (bpp == 0) throw new NotSupportedException("format " + f);
-                            if (w > 0 && h > 0)
+                            // L8 / LA88 : image en niveaux de gris (vu sur la TV le 2026-11-29).
+                            bpp = f == PixelFormat.RGB888 ? 3 : f == PixelFormat.RGBA8888 ? 4 : f == PixelFormat.L8 ? 1 : f == PixelFormat.LA88 ? 2 : 0;
+                            if (bpp == 0) odd = f.ToString();
+                            else if (w > 0 && h > 0)
                             {
                                 px = new byte[w * h * bpp];
                                 Marshal.Copy(pb.GetBuffer(), px, 0, px.Length);
@@ -86,6 +95,13 @@ namespace NativeAIO.Ui
                     Fallback = true;
                     Failed++;
                     Probe.Log("wash", "lecture des points impossible, repli sur l'image étirée : " + e.GetType().Name + " " + e.Message);
+                    done(path, true);
+                    return;
+                }
+                if (odd != null)
+                {
+                    Failed++;
+                    Probe.Log("wash", "format " + odd + " non prévu, image étirée pour ce titre : " + Path.GetFileName(path));
                     done(path, true);
                     return;
                 }
@@ -159,8 +175,8 @@ namespace NativeAIO.Ui
                     int sy = Math.Min(h - 1, (int)(y0 + (y + 0.5f) / scale));
                     int o = (sy * w + sx) * bpp, i = y * GridW + x;
                     r[i] = toLinear[px[o]];
-                    g[i] = toLinear[px[o + 1]];
-                    b[i] = toLinear[px[o + 2]];
+                    g[i] = bpp < 3 ? r[i] : toLinear[px[o + 1]]; // niveaux de gris : une seule valeur
+                    b[i] = bpp < 3 ? r[i] : toLinear[px[o + 2]];
                 }
             return new[] { r, g, b };
         }

@@ -25,9 +25,33 @@ namespace NativeAIO.Core
     class Api
     {
         const string ClientName = App.DisplayName, ClientVersion = "0.1.0", DeviceName = "Samsung TV";
-        public static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        // Remplacés par des clients neufs quand le serveur revient après une coupure (Renew).
+        static volatile HttpClient http = Link.NewClient(15), slow = Link.NewClient(90);
+        public static HttpClient Http => http;
         // Pour les requêtes qui font travailler les addons du serveur (liste des versions).
-        public static readonly HttpClient Slow = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
+        public static HttpClient Slow => slow;
+
+        // Serveur revenu (Core/Link.cs) : aucune connexion d'avant la coupure n'est réutilisée.
+        // Les anciens clients sont jetés plus tard, pour ne pas couper une demande en cours.
+        public static void Renew()
+        {
+            HttpClient oldHttp = http, oldSlow = slow;
+            http = Link.NewClient(15);
+            slow = Link.NewClient(90);
+            Task.Delay(120000).ContinueWith(_ => { oldHttp.Dispose(); oldSlow.Dispose(); });
+        }
+
+        // Sans réponse du serveur (Status 0) ou erreur de passerelle : la liaison est vérifiée.
+        static void Note(int status)
+        {
+            if (status == 0 || status == 502 || status == 503 || status == 504) Link.Failed();
+        }
+
+        static Task<HttpResponseMessage> Exchange(HttpClient client, HttpRequestMessage req, HttpCompletionOption how = HttpCompletionOption.ResponseContentRead)
+        {
+            if (Link.Faked) throw new HttpRequestException("coupure simulée");
+            return client.SendAsync(req, how);
+        }
 
         public string Base { get; }
         public string Token { get; }
@@ -47,8 +71,8 @@ namespace NativeAIO.Core
 
         public Task<T> Get<T>(string path) => Send<T>(HttpMethod.Get, path, null);
         public Task<T> Post<T>(string path, object body = null) => Send<T>(HttpMethod.Post, path, body);
-        public Task<T> PostSlow<T>(string path, object body) => Send<T>(HttpMethod.Post, path, body, Slow);
-        public Task<T> GetSlow<T>(string path) => Send<T>(HttpMethod.Get, path, null, Slow);
+        public Task<T> PostSlow<T>(string path, object body) => Send<T>(HttpMethod.Post, path, body, true);
+        public Task<T> GetSlow<T>(string path) => Send<T>(HttpMethod.Get, path, null, true);
         public Task<T> Delete<T>(string path) => Send<T>(HttpMethod.Delete, path, null);
 
         // Réponse brute d'une requête authentifiée au serveur (chemin « /Users/… ») ; 10 Mo au plus.
@@ -63,11 +87,11 @@ namespace NativeAIO.Core
             var req = new HttpRequestMessage(HttpMethod.Get, url);
             if (auth) req.Headers.TryAddWithoutValidation("Authorization", Authorization);
             HttpResponseMessage res;
-            try { res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead); }
-            catch (Exception) { throw new ApiError(0, null); }
+            try { res = await Exchange(Http, req, HttpCompletionOption.ResponseHeadersRead); }
+            catch (Exception) { Note(0); throw new ApiError(0, null); }
             using (res)
             {
-                if (!res.IsSuccessStatusCode) throw new ApiError((int)res.StatusCode, null);
+                if (!res.IsSuccessStatusCode) { Note((int)res.StatusCode); throw new ApiError((int)res.StatusCode, null); }
                 if (res.Content.Headers.ContentLength > 10 * 1024 * 1024) throw new ApiError(413, null);
                 return await res.Content.ReadAsByteArrayAsync();
             }
@@ -81,13 +105,17 @@ namespace NativeAIO.Core
             req.Content = new ByteArrayContent(json);
             req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             HttpResponseMessage res;
-            try { res = await Http.SendAsync(req); }
-            catch (Exception) { throw new ApiError(0, null); }
+            try { res = await Exchange(Http, req); }
+            catch (Exception) { Note(0); throw new ApiError(0, null); }
             using (res)
-                if (!res.IsSuccessStatusCode) throw new ApiError((int)res.StatusCode, Message(await res.Content.ReadAsByteArrayAsync()));
+                if (!res.IsSuccessStatusCode)
+                {
+                    Note((int)res.StatusCode);
+                    throw new ApiError((int)res.StatusCode, Message(await res.Content.ReadAsByteArrayAsync()));
+                }
         }
 
-        async Task<T> Send<T>(HttpMethod method, string path, object body, HttpClient client = null)
+        async Task<T> Send<T>(HttpMethod method, string path, object body, bool slowly = false)
         {
             var req = new HttpRequestMessage(method, Base + path);
             req.Headers.TryAddWithoutValidation("Authorization", Authorization);
@@ -97,12 +125,12 @@ namespace NativeAIO.Core
                 req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             }
             HttpResponseMessage res;
-            try { res = await (client ?? Http).SendAsync(req); }
-            catch (Exception) { throw new ApiError(0, null); }
+            try { res = await Exchange(slowly ? Slow : Http, req); }
+            catch (Exception) { Note(0); throw new ApiError(0, null); }
             using (res)
             {
                 byte[] data = await res.Content.ReadAsByteArrayAsync();
-                if (!res.IsSuccessStatusCode) throw new ApiError((int)res.StatusCode, Message(data));
+                if (!res.IsSuccessStatusCode) { Note((int)res.StatusCode); throw new ApiError((int)res.StatusCode, Message(data)); }
                 if (data.Length == 0) return default;
                 // Lu hors du fil d'interface : une longue liste ne bloque pas l'écran.
                 return await Task.Run(() => Json.Read<T>(data));

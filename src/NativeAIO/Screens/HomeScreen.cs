@@ -1408,6 +1408,8 @@ namespace NativeAIO.Screens
             for (int k = Math.Max(0, c - Near); k <= Math.Min(rv.Cards.Count - 1, c + Near); k++)
             {
                 Card near = rv.Cards[k];
+                // Arrière-plan d'après l'image des voisines immédiates : prêt quand on y passe.
+                if (k != c && Math.Abs(k - c) <= 2) ArtLayer.Prepare(near.Item, () => Closed || opened == null || openedRow != r);
                 if (near.Near) continue;
                 near.Near = true;
                 if (near.TitleInImage) titleInThumb++;

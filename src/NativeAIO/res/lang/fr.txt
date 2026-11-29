@@ -6,6 +6,8 @@ start.failed_help = {0} n'a pas répondu. Vérifiez qu'il fonctionne, puis rées
 start.retry = Réessayer
 start.change_server = Changer de serveur
 
+link.lost = Serveur déconnecté, tentative de reconnexion
+
 server.title = Ajouter un serveur
 server.help = L'adresse de l'instance AIOStreams où vous avez configuré votre extension. D'autres serveurs Jellyfin fonctionnent aussi.
 server.label = Adresse du serveur

@@ -95,12 +95,15 @@ namespace NativeAIO.Ui
             Ask(it);
         }
 
-        // Carte regardée : image demandée si le focus y reste 0,5 s.
+        // Carte regardée : image demandée si le focus y reste 0,5 s ; tout de suite si elle est
+        // déjà calculée (cartes voisines préparées d'avance : Prepare), pour que le fondu parte
+        // en même temps que la carte change.
         public static void Hover(Item it)
         {
             if (!ArtWash.On || it == null) return;
             askedAt = clock.ElapsedMilliseconds;
             hovered = it;
+            if (Visible && ArtWash.Ready(it)) { hover?.Stop(); Ask(it); return; }
             if (hover == null)
             {
                 hover = new Timer(HoverMs);
@@ -131,6 +134,13 @@ namespace NativeAIO.Ui
                 if (t != token || layer == null) return;
                 Put(path, dark, s => ready(() => { if (t == token) Start(s); }));
             });
+        }
+
+        // Arrière-plan d'un titre voisin calculé d'avance (sans l'afficher), à faible priorité.
+        public static void Prepare(Item it, Func<bool> gone)
+        {
+            if (!ArtWash.On || !Visible || it == null || ArtWash.Ready(it)) return;
+            ArtWash.Request(it, () => gone() ? int.MaxValue : 60, (p, d) => { });
         }
 
         static void Ask(Item it)

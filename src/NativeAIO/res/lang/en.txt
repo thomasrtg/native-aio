@@ -6,6 +6,8 @@ start.failed_help = {0} did not answer. Check that it is running, then try again
 start.retry = Try again
 start.change_server = Change server
 
+link.lost = Server disconnected, trying to reconnect
+
 server.title = Add a server
 server.help = The address of the AIOStreams instance where you set up your addon. Other Jellyfin servers work too.
 server.label = Server address

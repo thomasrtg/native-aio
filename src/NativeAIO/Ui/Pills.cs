@@ -1,7 +1,8 @@
 // Rangée de pastilles (Tout / Films / Séries) comme celles de Découvrir et de la version
 // web (pill-tabs) : capsule à 8 %, pastille blanche du choix qui glisse (animation de la
-// TV, 0,2 s), textes recolorés à mi-chemin ; focus : contour blanc et liseré sombre autour
-// de toute la rangée (charte). Gauche/Droite choisit directement la voisine, sans OK.
+// TV, 0,2 s), textes recolorés à mi-chemin ; focus comme les lignes de pastilles de Découvrir :
+// contour au centre transparent autour de toute la rangée et capsule assombrie de 20 % (charte).
+// OK passe au choix suivant (Next), comme Découvrir ; Gauche/Droite quittent la rangée.
 using System;
 using System.Collections.Generic;
 using Tizen.NUI;
@@ -16,7 +17,6 @@ namespace NativeAIO.Ui
         static readonly Color Faint = new Color(1f, 1f, 1f, 0.08f);
         static readonly Color Text = new Color(1f, 1f, 1f, 0.85f);
         static readonly Color Ink = new Color(0.039f, 0.051f, 0.071f, 1f); // #0A0D12
-        static readonly Color Back = new Color(0.039f, 0.039f, 0.039f, 1f); // #0A0A0A
 
         readonly View parent;
         readonly int x, y;
@@ -69,8 +69,8 @@ namespace NativeAIO.Ui
             group.Size = new Size(Width, H);
             group.Rounded(H / 2f);
             group.BackgroundColor = Faint;
-            ring = new View { Position = new Position(x - 6, y - 6), Size = new Size(Width + 12, H + 12), BackgroundColor = Color.White }.Rounded(H / 2f + 6);
-            ring.Add(new View { Position = new Position(3, 3), Size = new Size(Width + 6, H + 6), BackgroundColor = Back }.Rounded(H / 2f + 3));
+            ring = Theme.HollowRing(Width, H, H / 2);
+            ring.Position = new Position(x - Theme.RingOut, y - Theme.RingOut);
             parent.Add(ring);
             parent.Add(group);
             Chosen = Math.Max(0, Math.Min(Chosen, labels.Count - 1));
@@ -86,7 +86,11 @@ namespace NativeAIO.Ui
             focused = on;
             if (ring == null) return;
             if (on) ring.Show(); else ring.Hide();
+            group.BackgroundColor = on ? Theme.Shade : Faint;
         }
+
+        // OK : le choix suivant, le dernier repassant au premier.
+        public void Next() => Move(Chosen + 1 < labels.Count ? 1 : -Chosen);
 
         // Gauche (-1) ou Droite (+1) : la voisine devient le choix. Faux au bout de la rangée.
         public bool Move(int step)

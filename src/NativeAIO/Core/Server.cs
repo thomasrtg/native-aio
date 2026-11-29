@@ -83,7 +83,6 @@ namespace NativeAIO.Core
         }
 
         const RegexOptions I = RegexOptions.IgnoreCase;
-        static readonly HttpClient http = Api.Http;
 
         public static async Task<Found> Find(string input)
         {
@@ -114,7 +113,7 @@ namespace NativeAIO.Core
         {
             try
             {
-                using (HttpResponseMessage res = await http.GetAsync(b + "/System/Info/Public"))
+                using (HttpResponseMessage res = await Api.Http.GetAsync(b + "/System/Info/Public"))
                 {
                     if (!res.IsSuccessStatusCode) return null;
                     byte[] body = await res.Content.ReadAsByteArrayAsync();

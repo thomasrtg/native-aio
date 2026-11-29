@@ -137,6 +137,10 @@ namespace NativeAIO.Ui
             offset = total = 0;
             Cur = 0;
             failed = false;
+            // Une page encore attendue appartient à l'ancienne liste : sa réponse sera ignorée
+            // (gen), sans remettre loading à faux. Sans cela, des OK rapides sur les pastilles
+            // laissaient « Chargement » sans fin (l'auteur, 2026-11-29).
+            loading = false;
             refreshing = false;
             SetScroll(0, false);
         }

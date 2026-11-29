@@ -442,6 +442,19 @@ namespace NativeAIO.Core
         public static void Remember(string id, PlaybackInfo info) =>
             preloaded[id] = (Task.FromResult(info), Environment.TickCount);
 
+        // Lecture en échec : la liste gardée de ce titre n'est plus reprise (liens peut-être périmés).
+        public static void Forget(string id)
+        {
+            if (id != null) preloaded.Remove(id);
+        }
+
+        // Serveur revenu après une coupure (Core/Link.cs) : rien de ce qu'il a dit avant n'est repris.
+        public static void Forget()
+        {
+            preloaded.Clear();
+            features = null;
+        }
+
         // Fonctions annoncées par le serveur (/System/Info/Public, comme useFeature du web).
         // Demandées une fois par serveur ; jamais null (aucune fonction si la demande échoue).
         static Task<AioFeatures> features;
