@@ -130,6 +130,11 @@ namespace NativeAIO.Screens
                     if (Closed) return;
                     if (list != null && list.Length > 1 && Prefs.AskWho) Nav.Reset(new WhoScreen(list));
                     else Nav.Reset(new HomeScreen());
+                    // Nouvelle version publiée (réponse arrivée pendant la traînée) : fenêtre
+                    // par-dessus, à chaque ouverture.
+                    string newer = Update.Newer;
+                    Probe.Log("update", Update.Status);
+                    if (newer != null) Nav.Push(new UpdateScreen(newer));
                     return;
                 }
                 catch (ApiError e) when (e.Status == 401)

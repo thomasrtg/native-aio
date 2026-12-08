@@ -653,6 +653,9 @@ report.qr_help = Scannez ce code avec l'appareil photo de votre téléphone : il
 report.close = Fermer
 report.making = Préparation du code…
 report.failed = Impossible de préparer le code.
+update.title = Nouvelle version disponible
+update.help = Native AIO {0} est disponible (version installée : {1}).\n\nPour l'installer, passez par Apps2Samsung, ou téléchargez-la depuis le dépôt officiel :\n{2}
+update.ok = OK
 
 nav.favorites = Favoris
 nav.history = Historique

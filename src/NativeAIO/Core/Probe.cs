@@ -230,6 +230,10 @@ namespace NativeAIO.Core
                     case "/home":
                         await Send(res, await OnUi(() => App.Current.ProbeHome()));
                         break;
+                    case "/update":
+                        string uv = string.IsNullOrEmpty(q["v"]) ? "9.9.9" : q["v"];
+                        await Send(res, await OnUi(() => App.Current.ProbeUpdate(uv)));
+                        break;
                     case "/crash":
                         // Essai du rapport de plantage (module 18) : erreur .NET non interceptée.
                         await Send(res, "ok");

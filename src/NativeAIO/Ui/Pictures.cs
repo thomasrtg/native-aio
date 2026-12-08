@@ -44,6 +44,21 @@ namespace NativeAIO.Ui
             string ext = System.IO.Path.GetExtension(path);
             if (ext != ".jpg" && ext != ".png" && ext != ".webp") return null;
             var v = new ImageView(path) { Size = new Size(w, h) };
+            // WebP (PostersPlus par défaut) : la TV ne l'affiche pas avec une taille de décodage
+            // (affiches vides dans Découvrir, Recherche, Favoris ; l'accueil, qui le confie sans
+            // taille, les montrait). Décodé entier, recadré à l'affichage par PixelArea.
+            if (ext == ".webp")
+            {
+                ImageSize(path, out int iw, out int ih);
+                if (iw > 0 && ih > 0)
+                {
+                    float r = (float)iw / ih, want = (float)w / h;
+                    if (r > want * 1.02f) { float f = want / r; v.PixelArea = new RelativeVector4((1 - f) / 2, 0, f, 1); }
+                    else if (r < want / 1.02f) { float f = r / want; v.PixelArea = new RelativeVector4(0, (1 - f) / 2, 1, f); }
+                }
+                image = v;
+                return v;
+            }
             try
             {
                 v.FittingMode = FittingModeType.ScaleToFill;
@@ -66,6 +81,7 @@ namespace NativeAIO.Ui
         {
             if (path == null) return null;
             var v = new ImageView(path) { Size = new Size(d, d) }.Rounded(d / 2f);
+            if (System.IO.Path.GetExtension(path) == ".webp") return v; // pas de taille de décodage (voir Cover)
             try
             {
                 v.FittingMode = FittingModeType.ScaleToFill;

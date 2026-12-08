@@ -17,7 +17,7 @@ namespace NativeAIO
     class App : NUIApplication
     {
         public const string DisplayName = "Native AIO"; // nom affiché (module 15)
-        public const string AppVersion = "1.2.1"; // à garder égale à celle de tizen-manifest.xml
+        public const string AppVersion = "1.2.2"; // à garder égale à celle de tizen-manifest.xml
         public static new App Current { get; private set; }
 
         Navigator nav;
@@ -33,6 +33,7 @@ namespace NativeAIO
             Lang.Init();
             Probe.Boot("langue lue");
             Crash.Init(); // session précédente relue, nouvelle session ouverte (module 18)
+            Core.Update.Start(); // dernière version publiée, demandée à GitHub pendant le démarrage
             ImageCache.Init(); // dossier des images gardées sur la TV
             Probe.Boot("cache d'images prêt");
             Webp.Check(); // essai : bibliothèque WebP du système ? (panneau de mesures)
@@ -190,6 +191,13 @@ namespace NativeAIO
         public string ProbeHome()
         {
             nav.Section(null);
+            return "ok";
+        }
+
+        // Fenêtre « Nouvelle version disponible » montrée telle quelle (sonde, essai).
+        public string ProbeUpdate(string version)
+        {
+            nav.Push(new UpdateScreen(version));
             return "ok";
         }
 

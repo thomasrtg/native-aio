@@ -33,6 +33,7 @@ The player screenshot is a composite: the TV does not capture video, so the real
 - Settings that follow the AIOStreams web app, themes, English and French interface.
 - Optional spoiler protection: episodes you haven't started show a blurred picture, without their title and description, until you select them.
 - Crash report: after an unexpected close, the app offers a QR code that opens a prefilled GitHub issue on your phone. The TV sends nothing; you read the report before posting it.
+- New version notice: at start, the app checks the latest release on GitHub and, if it is newer, says so each time it opens. Install the update yourself with Apps2Samsung, as below.
 
 ## Requirements
 
@@ -69,6 +70,7 @@ For development only, `dotnet build -c Release -p:Probe=true` builds a separate 
 - The sign-in token is stored in plain text in the app's preferences on the TV.
 - Use an `https://` server address. With `http://` (or an address typed without a scheme, which is tried with `http://` like the web app), the token travels in clear text.
 - Sign-in with a phone: while the QR code is shown, the TV runs a small web server on your local network (port 8125), protected by a one-time code in the QR code. It stops once signed in, when you leave the screen or after 10 minutes without a request. Between the phone and the TV, the address, user name and password travel in clear text over your local network; the TV does not keep the password, only the sign-in token, as with the remote.
+- At each start, the app asks GitHub (`api.github.com`) for the latest release of this repository. The request carries no token and nothing about you or your server; GitHub sees the TV's public IP address, as with any web request.
 
 ## Credits
 
