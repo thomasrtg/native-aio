@@ -176,7 +176,7 @@ namespace NativeAIO.Screens
             int lead = ((int)first.DayOfWeek - weekStart + 7) % 7;
             int inMonth = DateTime.DaysInMonth(first.Year, first.Month);
             weeks = (lead + inMonth + Cols - 1) / Cols;
-            monthTitle.Text = Capital(Lang.T("calendar.month", Part("date.months", first.Month - 1), first.Year));
+            monthTitle.Text = Capital(Lang.T("calendar.month", Part("date.months_alone", first.Month - 1), first.Year));
             for (int c = 0; c < Cols; c++)
                 weekDays[c].Text = Part("date.days_short", (c + weekStart) % 7).ToUpper();
             focus = 0;

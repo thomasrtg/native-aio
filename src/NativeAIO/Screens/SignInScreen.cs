@@ -1,6 +1,7 @@
 // Connexion à la configuration AIOStreams, reprise de la version web (pages/sign-in.tsx,
 // lib/session.tsx ; écran du module 15) : UUID ou alias et mot de passe, puis les liens
-// « Connexion rapide » (si le serveur la propose), « Utiliser un téléphone » et « Changer de serveur ».
+// « Connexion rapide » (si le serveur la propose) et « Changer de serveur ». Carte de connexion
+// avec un téléphone à droite (PhonePanel, 2026-12-11).
 using System;
 using System.Threading.Tasks;
 using Tizen.NUI.BaseComponents;
@@ -12,6 +13,7 @@ namespace NativeAIO.Screens
     class SignInScreen : Screen
     {
         AuthPage page;
+        PhonePanel phone;
         TextField username, password;
         AuthPage.Item status, links;
         bool busy, shown;
@@ -28,25 +30,27 @@ namespace NativeAIO.Screens
             page.AddButton(() => Lang.T("signin.submit"), SignIn);
             links = page.AddLinks(
                 (() => Lang.T("signin.quick_connect"), () => Nav.Push(new QuickConnectScreen())),
-                (() => Lang.T("phone.link"), () => Nav.Push(new PhoneScreen())),
                 (() => Lang.T("signin.change_server"), () => Nav.Push(new ServerScreen())));
             page.ShowLink(links, 0, false);
             page.Focus(username);
             root.Add(page.View);
+            phone = new PhonePanel(this, root, page);
             CheckQuickConnect();
             return root;
         }
 
-        public override void ApplyTexts() => page.ApplyTexts();
+        public override void ApplyTexts() { page.ApplyTexts(); phone.ApplyTexts(); }
 
         public override void OnShow()
         {
-            if (!shown) { shown = true; page.Appear(); }
+            if (!shown) { shown = true; page.Appear(); phone.Appear(); }
+            phone.Show();
         }
 
-        public override bool OnKey(string key) => page.OnKey(key);
-        public override bool OnBack() => page.OnBack();
-        public override void OnClose() => page.Stop();
+        public override void OnHide() => phone.Hide();
+        public override bool OnKey(string key) => phone.OnKey(key);
+        public override bool OnBack() => phone.OnBack();
+        public override void OnClose() => phone.Stop();
 
         // « Connexion rapide » n'est proposée que si le serveur l'accepte.
         async void CheckQuickConnect()
@@ -83,7 +87,7 @@ namespace NativeAIO.Screens
             finally { busy = false; }
         }
 
-        // Connexion commune à cet écran et au téléphone (PhoneScreen) : rend l'écran à ouvrir ensuite.
+        // Connexion commune à cet écran et au téléphone (PhonePanel) : rend l'écran à ouvrir ensuite.
         // server : serveur trouvé par le téléphone, gardé seulement si la connexion réussit.
         public static async Task<Screen> Login(string name, string password, Server.Found server = null)
         {

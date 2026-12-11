@@ -202,6 +202,10 @@ namespace NativeAIO.Screens
                 () => item != null && (item.Type == "Movie" || item.Type == "Series" || item.Type == "Episode"), RateItem,
                 () => item?.UserData?.Rating != null ? Lang.T("menu.rated", RatingPanel.Format(item.UserData.Rating.Value)) : Lang.T("menu.rate"),
                 () => item?.UserData?.Rating != null);
+            // Abandonner la série / Ne plus l'abandonner (comme le bouton du web, pages/item.tsx),
+            // si le serveur le permet : pouce plein quand elle est abandonnée.
+            AddButton(() => Dropped ? "dislike_solid" : "dislike", () => item != null && item.Type == "Series" && Library.CanDrop, ToggleDropped,
+                () => Lang.T(Dropped ? "item.undrop" : "item.drop"), () => Dropped);
             // Épisode aléatoire (comme le bouton du web sur la page d'une série).
             AddButton(() => "menu_shuffle", () => item != null && item.Type == "Series", () => RandomScreen.Episode(this, item),
                 () => Lang.T("menu.random"));
@@ -367,6 +371,12 @@ namespace NativeAIO.Screens
             });
             if (item.Type == "Series") LoadShow();
             if (item.Type == "BoxSet") LoadMembers();
+            if (item.Type == "Series" && !Library.CanDrop)
+            {
+                // Fonctions du serveur pas encore reçues : le bouton « Abandonner » attend leur réponse.
+                try { await Library.Features(); } catch (Exception) { }
+                if (!Closed && Library.CanDrop) Guard("Drop", RefreshButtons);
+            }
         }
 
         async void LoadShow()
@@ -619,7 +629,7 @@ namespace NativeAIO.Screens
                     // Pastille d'information sur l'image (charte) : blanc à 16 %, 18 pt, 44 px.
                     // Largeur estimée : 10 px par caractère à 18 pt (9 à 9,5 mesurés à la sonde).
                     const int h = Theme.PillHeight;
-                    int w = 48 + item.Genres[i].Length * 10;
+                    int w = 48 + Lang.Len(item.Genres[i]) * 10;
                     var chip = new View { Position = new Position(x, 0), Size = new Size(w, h), BackgroundColor = Theme.Marked }.Rounded(h / 2);
                     chip.Add(new TextLabel { Size = new Size(w, h), PointSize = Theme.SizeBody, Text = item.Genres[i], TextColor = Color.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
                     genres.Add(chip);
@@ -739,7 +749,7 @@ namespace NativeAIO.Screens
                 b.Label.Text = text;
                 // Icône ronde, ou largeur suivant le texte (estimée : 13 px par caractère à 18 pt).
                 int iconW = b.Icon != null ? 34 : 0;
-                b.Width = b.Hint != null ? BtnH : Math.Max(170, 60 + iconW + text.Length * 13);
+                b.Width = b.Hint != null ? BtnH : Math.Max(170, 60 + iconW + Lang.Len(text) * 13);
                 b.Box.Size = new Size(b.Width, BtnH);
                 b.Label.Size = new Size(b.Width - iconW, BtnH);
                 b.Label.PositionX = iconW;
@@ -754,7 +764,7 @@ namespace NativeAIO.Screens
                 if (b.Image != null)
                 {
                     // Seule, centrée ; devant un texte, à gauche du texte centré dans le reste.
-                    int tw = Math.Min(b.Width - iconW, 24 + text.Length * 13);
+                    int tw = Math.Min(b.Width - iconW, 24 + Lang.Len(text) * 13);
                     int ix = b.Hint != null ? (BtnH - iconSize) / 2 : iconW + (b.Width - iconW - tw) / 2 - 8;
                     b.Image.Position = new Position(ix, (BtnH - iconSize) / 2);
                 }
@@ -822,7 +832,7 @@ namespace NativeAIO.Screens
                 {
                     string h = b.Hint();
                     hint.Text = h;
-                    int w = 40 + h.Length * 10; // 10 px par caractère à 18 pt (9,4 mesurés)
+                    int w = 40 + Lang.Len(h) * 10; // 10 px par caractère à 18 pt (9,4 mesurés)
                     hint.Size = new Size(w, 44);
                     hint.Position = new Position((int)b.Root.PositionX + BtnH / 2 - w / 2, BtnH + 8);
                     hintShown = true;
@@ -872,6 +882,30 @@ namespace NativeAIO.Screens
                 item.UserData.IsFavorite = d?.IsFavorite ?? want;
                 SetNote("");
                 Guard("Favourite", RefreshButtons);
+            }
+            catch (ApiError e) { if (!Closed) SetNote(SignInScreen.ErrorText(e)); }
+            catch (Exception) { if (!Closed) SetNote(Lang.T("error.unknown")); }
+            finally { busy = false; }
+        }
+
+        bool Dropped => item?.UserData?.Likes == false;
+
+        async void ToggleDropped()
+        {
+            if (busy || item == null) return;
+            busy = true;
+            bool want = !Dropped;
+            SetNote(Lang.T("item.saving"));
+            try
+            {
+                UserItemData d = await Library.SetDropped(item.Id, want);
+                if (Closed) return;
+                if (d != null) item.UserData = d;
+                if (item.UserData == null) item.UserData = new UserItemData();
+                if (d?.Likes == null) item.UserData.Likes = !want;
+                Probe.Log("menu", want ? "série abandonnée" : "série reprise");
+                SetNote("");
+                Guard("Drop", RefreshButtons);
             }
             catch (ApiError e) { if (!Closed) SetNote(SignInScreen.ErrorText(e)); }
             catch (Exception) { if (!Closed) SetNote(Lang.T("error.unknown")); }
@@ -1290,7 +1324,7 @@ namespace NativeAIO.Screens
 
         View Badge(string text, int x, int y, int w = 0)
         {
-            if (w == 0) w = 24 + text.Length * 10;
+            if (w == 0) w = 24 + Lang.Len(text) * 10;
             // Coche « vu » : rond à l'accent du thème ; « Non diffusé » : pastille sombre à 90 %,
             // lisible sur une image claire (charte).
             bool check = w == 40;

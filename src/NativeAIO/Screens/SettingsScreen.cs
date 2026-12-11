@@ -360,6 +360,9 @@ namespace NativeAIO.Screens
             p.AddSection(T("set.versions"), FollowsYou);
             PrefToggle(p, T("set.auto_first"), T("set.auto_first_help"), () => Prefs.AutoPlayFirst, v => Prefs.AutoPlayFirst = v);
             PrefToggle(p, T("set.preload"), T("set.preload_help"), () => Prefs.PreloadVersions, v => Prefs.PreloadVersions = v);
+            // Démarrage de la lecture (settings/starting.tsx du web) : gardé sur la TV.
+            p.AddSection(T("set.starting"), null);
+            PrefToggle(p, T("set.failover"), T("set.failover_help"), () => Prefs.Failover, v => Prefs.Failover = v);
             p.AddSection(T("set.next"), FollowsYou);
             PrefToggle(p, T("set.next_auto"), T("set.next_auto_help"), () => Prefs.NextAuto, v => Prefs.NextAuto = v);
             PrefToggle(p, T("set.next_first"), T("set.next_first_help"), () => Prefs.NextFallbackFirst, v => Prefs.NextFallbackFirst = v);
@@ -386,12 +389,12 @@ namespace NativeAIO.Screens
 
         // « 2× », « 1,5× ».
         public static string RateText(float rate) =>
-            Lang.T("set.rate", rate.ToString("0.#", System.Globalization.CultureInfo.GetCultureInfo(Lang.Current == "fr" ? "fr-FR" : "en-US")));
+            Lang.T("set.rate", rate.ToString("0.#", Lang.Culture));
 
         // « 30 s », « 1 min », « 1,5 min ».
         static string Duration(int seconds) =>
             seconds < 60 ? Lang.T("set.seconds", seconds.ToString())
-                : Lang.T("set.minutes", (seconds / 60.0).ToString("0.#", System.Globalization.CultureInfo.GetCultureInfo(Lang.Current == "fr" ? "fr-FR" : "en-US")));
+                : Lang.T("set.minutes", (seconds / 60.0).ToString("0.#", Lang.Culture));
 
         // Lignes des réglages gardés sur le compte (Core/Prefs.cs), redessinées quand le serveur a été relu.
         readonly List<(SettingsPage page, SettingsPage.Row row)> synced = new List<(SettingsPage, SettingsPage.Row)>();
@@ -494,7 +497,7 @@ namespace NativeAIO.Screens
         {
             var codes = new List<string>(Languages.Codes);
             codes.Remove("eng");
-            var culture = System.Globalization.CultureInfo.GetCultureInfo(Lang.Current == "fr" ? "fr-FR" : "en-US");
+            var culture = Lang.Culture;
             codes.Sort((a, b) => string.Compare(Languages.Name(a) ?? a, Languages.Name(b) ?? b, culture, System.Globalization.CompareOptions.None));
             codes.Insert(0, "eng");
             return codes;
@@ -609,6 +612,9 @@ namespace NativeAIO.Screens
             PrefChoice(p, T("set.font"), null, Prefs.SubtitleFonts, () => Prefs.SubtitleFont, v => Prefs.SubtitleFont = v, v => Lang.T("set.sfont_" + v));
             ColourChoice(p, () => Prefs.SubtitleColor, v => Prefs.SubtitleColor = v);
             PrefToggle(p, T("set.bold"), null, () => Prefs.SubtitleBold, v => Prefs.SubtitleBold = v);
+            // Gardé sur la TV (web : DeviceOnly), d'où l'aide propre au lieu de « vous suit ».
+            PrefChoice(p, T("set.hdr_brightness"), T("set.hdr_brightness_help"), Prefs.HdrBrightnesses,
+                () => Prefs.SubtitleHdrBrightness, v => Prefs.SubtitleHdrBrightness = v, Percent);
             PrefChoice(p, T("set.height"), T("set.height_help"), Steps(Prefs.PositionMin, Prefs.PositionMax, 1), () => Prefs.SubtitlePosition,
                 v => Prefs.SubtitlePosition = v, Percent);
             p.AddSection(T("set.outline"), null);
@@ -661,9 +667,9 @@ namespace NativeAIO.Screens
         {
             p.AddSection(T("set.language"), OnDevice);
             p.Choice(T("set.app_lang"), T("set.app_lang_help"), T("set.lang_value"), () =>
-                Pick(p, new[] { "Français", "English" }, Lang.Current == "fr" ? 0 : 1, i =>
+                Pick(p, Lang.Names, Array.IndexOf(Lang.Available, Lang.Current), i =>
                 {
-                    string code = i == 0 ? "fr" : "en";
+                    string code = Lang.Available[i];
                     if (code == Lang.Current) return;
                     Lang.Set(code);
                     App.Current.ApplyTexts();
@@ -679,6 +685,9 @@ namespace NativeAIO.Screens
             PrefChoice(p, T("set.hero"), T("set.hero_help"), new[] { "off", "rotate", "follow", "corner" }, () => Prefs.Hero, v => Prefs.Hero = v, v => Lang.T("set.hero_" + v));
             PrefChoice(p, T("set.hero_seconds"), T("set.hero_seconds_help"), Prefs.HeroSecondsChoices, () => Prefs.HeroSeconds, v => Prefs.HeroSeconds = v, Duration);
             PrefToggle(p, T("set.merge_next"), T("set.merge_next_help"), () => Prefs.MergeNextUp, v => Prefs.MergeNextUp = v);
+            // TV en direct (web : réglage de la carte de l'accueil, montré si le serveur a des chaînes).
+            if (LiveTv.Available)
+                PrefChoice(p, T("set.live_tv"), T("set.live_tv_help"), Prefs.LiveTvPlaces, () => Prefs.LiveTv, v => Prefs.LiveTv = v, v => Lang.T("set.live_" + v));
             PrefToggle(p, T("set.combine"), T("set.combine_help"), () => Prefs.CombineSearch, v => Prefs.CombineSearch = v);
             PrefChoice(p, T("set.poster_size"), T("set.poster_size_help"), Prefs.PosterSizes, () => Prefs.PosterSize, v => Prefs.PosterSize = v, v => Lang.T("set.size_" + v));
             PrefChoice(p, T("set.under_posters"), T("set.under_posters_help"), Prefs.PosterTexts, () => Prefs.PosterText, v => Prefs.PosterText = v,
@@ -787,7 +796,7 @@ namespace NativeAIO.Screens
         {
             double mb = n / (1024.0 * 1024.0);
             if (mb < 1000) return Lang.T("set.mb", ((long)Math.Round(mb)).ToString());
-            return Lang.T("set.gb", (mb / 1024.0).ToString("0.#", System.Globalization.CultureInfo.GetCultureInfo(Lang.Current == "fr" ? "fr-FR" : "en-US")));
+            return Lang.T("set.gb", (mb / 1024.0).ToString("0.#", Lang.Culture));
         }
 
         static string Megabytes(int mb) => mb < 1000 ? Lang.T("set.mb", mb.ToString()) : Lang.T("set.gb", (mb / 1000).ToString());

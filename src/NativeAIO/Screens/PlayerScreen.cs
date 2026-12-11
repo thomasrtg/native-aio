@@ -40,7 +40,7 @@ namespace NativeAIO.Screens
 {
     class PlayerScreen : Screen
     {
-        const int Margin = 60, BarY = 968, BarW = 1920 - 2 * Margin, BtnY = 998, BtnD = 52, BtnIcon = 30, HideAfter = 5000, SeekDelay = 700, PauseAfter = 5000;
+        const int Margin = 60, BarY = 968, BarW = 1920 - 2 * Margin, BtnY = 998, BtnD = 52, BtnIcon = 30, HideAfter = Theme.ControlsMs, SeekDelay = 700, PauseAfter = 5000;
         const int PanelW = 440, StatsW = 340, RowsShown = 9;
         // Menus (pistes, réglages) comme le web : intitulé gris en tête, lignes sans fond au repos ;
         // hauteur au plus 60 % de l'écran (9 lignes), largeur d'après le texte. Fond presque noir
@@ -57,9 +57,9 @@ namespace NativeAIO.Screens
         static readonly Color IconRest = Theme.White(0.85f);
 
         enum Zone { Skip, Bar, Buttons }
-        enum Btn { Play, Back, Forward, Prev, Next, Versions, Audio, Subtitles, Stats }
-        static readonly Btn[] BtnOrder = { Btn.Play, Btn.Back, Btn.Forward, Btn.Prev, Btn.Next, Btn.Versions, Btn.Audio, Btn.Subtitles, Btn.Stats };
-        static readonly string[] BtnIcons = { "play_lu", "back10", "forward", "previous", "next", "layers", "audio", "captions", "stats" };
+        enum Btn { Play, Back, Forward, Prev, Next, Chapters, Versions, Audio, Subtitles, Stats }
+        static readonly Btn[] BtnOrder = { Btn.Play, Btn.Back, Btn.Forward, Btn.Prev, Btn.Next, Btn.Chapters, Btn.Versions, Btn.Audio, Btn.Subtitles, Btn.Stats };
+        static readonly string[] BtnIcons = { "play_lu", "back10", "forward", "previous", "next", "chapters", "layers", "audio", "captions", "stats" };
         const int LeftButtons = 5;
         // Réglages de la page Lecture (Core/Prefs.cs), lus à l'ouverture du lecteur.
         readonly int Step = Prefs.SeekStep * 1000; // avance et recul (10 s par défaut, demande de l'auteur, 2026-11-10)
@@ -94,9 +94,9 @@ namespace NativeAIO.Screens
         TextLabel title, subtitleLine, now, times, timesTotal, endsAt, center, stats, tipLabel, noticeLabel;
         View noticeBox;
         View barTrack, barPlayed, barThumb;
-        readonly View[] btnBox = new View[9];
+        readonly View[] btnBox = new View[BtnOrder.Length];
         ImageView playIcon;
-        readonly ImageView[] btnImg = new ImageView[9];
+        readonly ImageView[] btnImg = new ImageView[BtnOrder.Length];
         int timesLength = -1; // longueur du temps écoulé à la dernière mesure de sa largeur
         Streak loaderStreak;
         Animation outAnim, pauseAnim; // gardées dans des champs
@@ -492,8 +492,9 @@ namespace NativeAIO.Screens
         }
 
         // Épisodes précédent et suivant : montrés seulement quand il y en a un (connus au début
-        // de la lecture).
-        bool ButtonShown(int i) => BtnOrder[i] == Btn.Next ? next != null : BtnOrder[i] == Btn.Prev ? prev != null : true;
+        // de la lecture). Chapitres : à partir de deux chapitres dans le fichier (comme le web).
+        bool ButtonShown(int i) => BtnOrder[i] == Btn.Next ? next != null : BtnOrder[i] == Btn.Prev ? prev != null
+            : BtnOrder[i] == Btn.Chapters ? fileChapters != null && fileChapters.Count > 1 : true;
 
         void LayoutButtons()
         {
@@ -505,8 +506,15 @@ namespace NativeAIO.Screens
                 btnBox[i].Show();
                 x += BtnD + 12;
             }
-            for (int i = LeftButtons; i < BtnOrder.Length; i++)
-                btnBox[i].PositionX = 1920 - Margin + (BtnD - BtnIcon) / 2 - (BtnOrder.Length - i) * (BtnD + 12) + 12;
+            // À droite, depuis le bord : un bouton caché ne laisse pas de trou.
+            int k = 0;
+            for (int i = BtnOrder.Length - 1; i >= LeftButtons; i--)
+            {
+                if (!ButtonShown(i)) { btnBox[i].Hide(); continue; }
+                k++;
+                btnBox[i].PositionX = 1920 - Margin + (BtnD - BtnIcon) / 2 - k * (BtnD + 12) + 12;
+                btnBox[i].Show();
+            }
             if (!ButtonShown(btnFocus)) btnFocus = 0;
         }
 
@@ -544,6 +552,7 @@ namespace NativeAIO.Screens
         {
             Window.Instance.BackgroundColor = Color.Transparent;
             Note();
+            Shown = this;
             if (player == null && !failed) Open(startMs, true);
         }
 
@@ -583,8 +592,13 @@ namespace NativeAIO.Screens
         // après un changement de version ou un retour d'arrière-plan.
         async void Open(long fromMs, bool initial)
         {
+            // Chaîne en direct : toujours au direct. Un flux MPEG-TS refuse tout saut (InvalidState,
+            // vu sur la TV après un changement de version HLS → MPEG-TS).
+            if (source.IsInfiniteStream) fromMs = 0;
+            ApplyHdrBrightness();
             failed = false;
             started = false;
+            stallSince = -1;
             basePos = int.MinValue;
             stillTicks = 0;
             lastPos = -1;
@@ -597,13 +611,25 @@ namespace NativeAIO.Screens
             controls.Hide();
             controlsShown = false;
             UpdateLift();
+            // Version d'une liste allégée : complétée d'abord (lien, conteneur, pistes, sous-titres
+            // des addons), pendant l'écran de chargement.
+            if (source.Light)
+            {
+                Source want = source;
+                string err = await Complete(want);
+                if (Closed || want != source || player != null) return;
+                if (err != null) { Fail(err); return; }
+                ApplyHdrBrightness();
+            }
             // Chapitres lus avant d'ouvrir le lecteur, pendant l'écran de chargement : jamais deux
-            // connexions au même lien (idée de l'auteur). 3 s au plus.
-            if (chapterSkips && chaptersFor != source)
+            // connexions au même lien (idée de l'auteur). 3 s au plus. Lus même sans le réglage
+            // « passer par les chapitres » : bouton Chapitres et CH+ / CH- (2026-12-11).
+            if (chaptersFor != source)
             {
                 Source want = source;
                 await ReadChapters();
                 if (Closed || want != source || player != null) return;
+                LayoutButtons(); // bouton Chapitres montré ou caché
             }
             // Un seul lecteur à la fois : la bande-annonce de l'accueil est fermée avant.
             if (!CardTrailer.Idle.IsCompleted)
@@ -662,12 +688,13 @@ namespace NativeAIO.Screens
                 }
                 await Task.Run(() => p.Start());
                 playing = true;
+                if (chosenRate != 1f) SetRate(chosenRate); // vitesse choisie, gardée d'une version à l'autre
                 Probe.Log("player", $"démarré après {clock.ElapsedMilliseconds - tOpen} ms");
                 if (fromMs < 0) await Task.Run(() => p.SetPlayPositionAsync((int)-fromMs, false));
                 if (Closed || p != player) return;
                 if (audioLater >= 0)
                 {
-                    try { await Task.Run(() => p.AudioTrackInfo.Selected = audioLater); Probe.Log("audio", $"piste {audioLater} posée après le démarrage"); }
+                    try { await Task.Run(() => SelectAudio(p.AudioTrackInfo, audioLater)); Probe.Log("audio", $"piste {audioLater} posée après le démarrage"); }
                     catch (Exception e) { Probe.Log("audio", "piste refusée après le démarrage : " + e.Message); }
                     if (Closed || p != player) return;
                 }
@@ -692,6 +719,21 @@ namespace NativeAIO.Screens
             }
         }
 
+        // Sous-titres assombris sur une version HDR, d'après le serveur (VideoRange de la piste
+        // vidéo), comme le web (player/page.tsx, 2026-12-10).
+        void ApplyHdrBrightness()
+        {
+            bool hdr = false;
+            if (source.MediaStreams != null)
+                foreach (var m in source.MediaStreams)
+                    if (m.Type == "Video" && m.VideoRange == "HDR") { hdr = true; break; }
+            int b = hdr ? Prefs.SubtitleHdrBrightness : 100;
+            if (b == subtitle.Brightness) return;
+            subtitle.Brightness = b;
+            subtitle.Apply();
+            Probe.Log("subs", $"luminosité des sous-titres : {b} % (HDR : {(hdr ? "oui" : "non")})");
+        }
+
         // Fichier refusé par le lecteur de la TV (format, codec), pas une panne : réessayer ne
         // sert à rien. -26476495 n'a pas de nom dans l'API 8 (« Unknown error ») : même code que
         // l'AV1 et le VP9 refusés, et qu'un MP4 iTunes à 47 pistes (LECONS.md, 2026-11-15).
@@ -699,9 +741,57 @@ namespace NativeAIO.Screens
             message != null && (message.Contains("-26476495") || message.Contains("NotSupportedFile")
                 || message.Contains("VideoCodecNotSupported") || message.Contains("AudioCodecNotSupported"));
 
-        // Versions refusées pendant cette lecture, et la suivante proposée par OK.
+        // Versions en échec pendant cette lecture (refusées par la TV, ou passées par la bascule
+        // automatique), et la suivante proposée par OK.
         readonly HashSet<Source> refused = new HashSet<Source>();
         Source refusedNext;
+
+        // Bascule automatique (failover.ts du web, 2026-11-23 ; réglage Prefs.Failover) : une
+        // version qui échoue ou reste bloquée après avoir joué est rouverte une fois au même
+        // endroit ; ensuite, ou si une version ne démarre pas du tout, la suivante de la liste
+        // part au même point. Rien si la liaison au serveur est perdue (toutes échoueraient).
+        const int StallMs = 15000; // chargement sans pause aussi long : version en échec
+        bool reopened;             // version en cours déjà rouverte une fois
+        long stallSince = -1;      // début de l'image arrêtée en lecture (-1 : elle avance)
+
+        // Sonde : panne simulée sur la version en cours (/fail?kind=error|refuse|stall). Défini
+        // dans tous les paquets (Probe.cs l'appelle), sans effet sans la sonde.
+        internal static PlayerScreen Shown;
+        long probeStallUntil;
+
+        internal string ProbeFail(string kind)
+        {
+            if (player == null || failed) return "aucune lecture en cours";
+            switch (kind)
+            {
+                case "refuse": Fail("ErrorOccurred -26476495 (simulé par la sonde)"); return "refus simulé";
+                case "stall": probeStallUntil = clock.ElapsedMilliseconds + StallMs + 5000; return "blocage simulé pendant " + (StallMs + 5000) / 1000 + " s";
+                default: Fail("erreur simulée par la sonde"); return "erreur simulée";
+            }
+        }
+
+        bool Failover(string message)
+        {
+            if (!Prefs.Failover || Link.Lost || Closed) return false;
+            if (!Refused(message)) Link.Failed(); // serveur coupé ? vérifié à part (Core/Link.cs)
+            if (!Refused(message) && started && !reopened)
+            {
+                reopened = true;
+                int at = positionMs;
+                Probe.Log("player", $"bascule : version {versions.IndexOf(source) + 1} rouverte à {at} ms ({message})");
+                Release();
+                Open(at, false);
+                return true;
+            }
+            refused.Add(source);
+            Source n = NextUnrefused();
+            Probe.Log("player", $"bascule : version {versions.IndexOf(source) + 1}/{versions.Count} en échec ({message}) ; suivante : "
+                + (n != null ? (versions.IndexOf(n) + 1).ToString() : "aucune"));
+            if (n == null) return false;
+            Notice(Lang.T("player.failover", versions.IndexOf(source) + 1, versions.IndexOf(n) + 1, versions.Count), 6000);
+            SwitchTo(n, !started);
+            return true;
+        }
 
         // Version suivante dans la liste qui n'a pas déjà été refusée (null : aucune).
         Source NextUnrefused()
@@ -714,6 +804,7 @@ namespace NativeAIO.Screens
         void Fail(string message)
         {
             if (Closed) return;
+            if (Failover(message)) return;
             failed = true;
             lastError = message;
             Probe.Log("player", "erreur " + message);
@@ -851,9 +942,22 @@ namespace NativeAIO.Screens
             {
                 // Image arrêtée en lecture (deux relevés identiques, soit ~1 s) : écran de chargement
                 // par-dessus l'image figée ; il s'efface dès que l'image repart.
+#if PROBE
+                if (probeStallUntil > clock.ElapsedMilliseconds && pos >= 0) { pos = lastPos; positionMs = pos; } // blocage simulé (sonde)
+#endif
                 if (playing && pos >= 0 && pos == lastPos) stillTicks++; else stillTicks = 0;
                 if (stillTicks >= 2 && !loaderUp) { stalls++; Probe.Log("player", $"image arrêtée à {pos} ms"); ShowLoader(false); }
                 else if (loaderUp && ((pos >= 0 && pos != lastPos && lastPos >= 0) || !playing)) HideLoader();
+                // Bloquée 15 s sans pause : la bascule automatique prend le relais (web : stall).
+                if (stillTicks >= 2) { if (stallSince < 0) stallSince = clock.ElapsedMilliseconds; }
+                else stallSince = -1;
+                if (stallSince >= 0 && Prefs.Failover && clock.ElapsedMilliseconds - stallSince >= StallMs)
+                {
+                    stallSince = -1;
+                    Probe.Log("player", $"bloquée depuis {StallMs / 1000} s à {pos} ms");
+                    Fail(Lang.T("player.stalled"));
+                    return;
+                }
             }
             lastPos = pos;
             if (durationMs <= 0)
@@ -1009,14 +1113,18 @@ namespace NativeAIO.Screens
             SetSubText(null);
             Release();
             source = next;
+            reopened = false;
             videoInfo = "-";
             Open(pos, initial);
         }
 
+        // Départ vers l'épisode suivant après son invite : l'arrêt envoie la fin (PlayNext).
+        bool finishing;
+
         void StopReport()
         {
             if (reporter == null) return;
-            int pos = ended && durationMs > 0 ? durationMs : positionMs;
+            int pos = (ended || finishing) && durationMs > 0 ? durationMs : positionMs;
             Playback.LastStop = reporter.Stop(pos, AudioIndex(), SubtitleIndex());
             Playback.LastItem = target;
             // Page du titre : même règle que Jellyfin (au-delà de 90 % le titre est vu, en deçà
@@ -1090,6 +1198,26 @@ namespace NativeAIO.Screens
             return l;
         }
 
+        // HLS en direct : le lecteur de la TV joue les pistes audio dans l'ordre inverse de celui
+        // qu'il donne pour leurs langues (vu sur la TV le 2026-12-10 avec 2 pistes : « fra » choisie,
+        // anglais entendu ; en MPEG-TS, ordre juste). L'application compte les pistes dans l'ordre
+        // des langues ; le numéro est retourné seulement au moment de parler au lecteur.
+        bool AudioReversed => source != null && source.IsInfiniteStream && IsHls(source.Path);
+
+        static bool IsHls(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            int q = path.IndexOf('?');
+            return (q < 0 ? path : path.Substring(0, q)).EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase);
+        }
+
+        int AudioToPlayer(int i, int n) => AudioReversed && i >= 0 && i < n ? n - 1 - i : i;
+
+        // Piste en cours, dans l'ordre des langues (la conversion est son propre inverse).
+        int SelectedAudio(PlayerTrackInfo a) => AudioToPlayer(a.Selected, a.GetCount());
+
+        void SelectAudio(PlayerTrackInfo a, int i) => a.Selected = AudioToPlayer(i, a.GetCount());
+
         int? AudioIndex()
         {
             try
@@ -1098,7 +1226,8 @@ namespace NativeAIO.Screens
                 PlayerTrackInfo a = player.AudioTrackInfo;
                 List<MediaStream> server = ServerTracks("Audio");
                 int n = a.GetCount();
-                return server.Count == n && a.Selected >= 0 && a.Selected < n ? server[a.Selected].Index : (int?)null;
+                int s = SelectedAudio(a);
+                return server.Count == n && s >= 0 && s < n ? server[s].Index : (int?)null;
             }
             catch (Exception) { return null; }
         }
@@ -1147,10 +1276,18 @@ namespace NativeAIO.Screens
                         PlayerTrackInfo a = player.AudioTrackInfo;
                         int n = a.GetCount();
                         for (int i = 0; i < n; i++) panelItems.Add(TrackItem("Audio", i, n, a.GetLanguageCode));
-                        current = a.Selected;
+                        current = SelectedAudio(a);
                     }
                     catch (Exception e) { lastError = "pistes : " + e.Message; }
+                    // Vitesse de lecture (menu « Vitesse » du web) : Gauche / Droite.
+                    panelItems.Add(new PanelItem { Name = Lang.T("player.speed_row", RateName(chosenRate)), Value = ActionValue, Step = StepRate });
                     panelTitleText = Lang.T("player.audio");
+                }
+                else if (kind == "chapters")
+                {
+                    ChapterItems();
+                    current = panelItems.Count > 0 ? ChapterAt(positionMs) : 0;
+                    panelTitleText = Lang.T("player.chapters");
                 }
                 else if (kind == "subtitles")
                 {
@@ -1169,13 +1306,109 @@ namespace NativeAIO.Screens
                 // Réglages des sous-titres : au-dessus du bouton Sous-titres, comme les autres menus
                 // (demande de l'auteur, 2026-11-10 : en haut de l'écran, le panneau semblait mal placé).
                 if (IsTop(kind)) Popover(kind == "lines" ? LinesW : SubPanelW, Btn.Subtitles);
-                else Popover(kind == "stats" ? StatsW : MenuWidth(), kind == "audio" ? Btn.Audio : kind == "stats" ? Btn.Stats : Btn.Subtitles);
+                else Popover(kind == "stats" ? StatsW : MenuWidth(), kind == "audio" ? Btn.Audio : kind == "stats" ? Btn.Stats
+                    : kind == "chapters" ? Btn.Chapters : Btn.Subtitles);
             }
             ShowPanel();
             tip.Hide();
             hideTimer?.Stop();
             SetSubText(realText); // exemple de sous-titre montré ou retiré (Style)
             ApplySubStyle(true);  // hauteur réelle pendant le réglage Style, relevée sinon
+        }
+
+        // ---- Chapitres (chapters.tsx du web) : liste, et CH+ / CH- (keys.ts : chapterStep) ----
+        // Chapitres du fichier seulement : le serveur AIOStreams n'en envoie pas.
+
+        const int ChapterSnapMs = 1000; // juste avant un chapitre, on y est déjà (CHAPTER_SNAP_MS du web)
+
+        // Chapitre en cours : le dernier commencé (le premier avant celui-ci).
+        int ChapterAt(int ms)
+        {
+            int at = 0;
+            if (fileChapters == null) return 0;
+            for (int i = 0; i < fileChapters.Count; i++) if (fileChapters[i].StartMs <= ms + ChapterSnapMs) at = i;
+            return at;
+        }
+
+        string ChapterName(int i) =>
+            string.IsNullOrWhiteSpace(fileChapters[i].Title) ? Lang.T("player.chapter_n", i + 1) : fileChapters[i].Title;
+
+        void ChapterItems()
+        {
+            if (fileChapters == null) return;
+            int now = ChapterAt(positionMs);
+            for (int i = 0; i < fileChapters.Count; i++)
+            {
+                int start = fileChapters[i].StartMs, n = i;
+                string time = Library.Clock(start * Playback.TicksPerMs);
+                panelItems.Add(new PanelItem
+                {
+                    Name = ChapterName(i),
+                    Detail = i == now ? time + " · " + Lang.T("player.chapter_now") : time,
+                    Value = i,
+                    Choose = () =>
+                    {
+                        Probe.Log("player", $"chapitre {n + 1} choisi ({start} ms)");
+                        ClosePanel();
+                        SeekToMs(start);
+                    },
+                });
+            }
+        }
+
+        // CH+ / CH- : chapitre suivant ou précédent, avec un message (comme le web). Faux sans chapitres.
+        bool ChapterStep(int sign)
+        {
+            if (player == null || failed || fileChapters == null || fileChapters.Count < 2) return false;
+            int from = pendingSeek >= 0 ? pendingSeek : positionMs;
+            int at = ChapterAt(from);
+            // Précédent : début du chapitre en cours s'il a commencé depuis plus de 3 s.
+            int to = sign > 0 ? at + 1 : from - fileChapters[at].StartMs > 3000 ? at : at - 1;
+            // Appuis enchaînés : on part du chapitre visé par le précédent. Le saut tombe sur
+            // l'image clé d'avant, jusqu'à 2 s avant le chapitre (vu sur la TV, 2026-12-11) :
+            // sans cela, CH- juste après CH+ restait sur le même chapitre.
+            if (chapterJumpAt >= 0 && clock.ElapsedMilliseconds - chapterJumpAt < ChapterChainMs)
+                to = chapterJumpTo + sign;
+            if (to < 0 || to >= fileChapters.Count) { Ignored(); return true; }
+            Probe.Log("player", $"chapitre {to + 1} par CH{(sign > 0 ? "+" : "-")} (position {from} ms)");
+            chapterJumpTo = to;
+            chapterJumpAt = clock.ElapsedMilliseconds;
+            SeekToMs(fileChapters[to].StartMs);
+            Notice(Lang.T("player.chapter_notice", to + 1, fileChapters.Count, ChapterName(to)), 4000);
+            return true;
+        }
+
+        const int ChapterChainMs = 5000; // saut d'environ 2 s compris
+        long chapterJumpAt = -1;
+        int chapterJumpTo;
+
+        // Saut à une position précise, par le même chemin que les sauts de 10 s.
+        void SeekToMs(int ms)
+        {
+            if (player == null || failed) return;
+            int max = durationMs > 0 ? durationMs - 1000 : int.MaxValue;
+            pendingSeek = Math.Max(0, Math.Min(max, ms));
+            seekTimer?.Stop();
+            guard.Run("SeekGo", () => SeekGo());
+            ShowControls();
+        }
+
+        // ---- Vitesse de lecture (menu « Vitesse » du web, RATES de keys.ts) ----
+        // Remise à Normale à chaque lecture (nouvel écran du lecteur). L'appui long sur OK
+        // revient à cette vitesse en fin d'appui.
+        static readonly float[] Rates = { 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f };
+        float chosenRate = 1f;
+
+        static string RateName(float r) => r == 1f ? Lang.T("player.speed_normal") : SettingsScreen.RateText(r);
+
+        void StepRate(int d)
+        {
+            int at = Array.IndexOf(Rates, chosenRate);
+            int n = Math.Max(0, Math.Min(Rates.Length - 1, at + d));
+            if (n == at) { Ignored(); return; }
+            chosenRate = Rates[n];
+            Probe.Log("player", $"vitesse choisie {chosenRate}");
+            if (!holding) SetRate(chosenRate);
         }
 
         // Sous-titres : Désactivés, ceux de la langue de l'interface, puis les autres repliés sous
@@ -1313,7 +1546,7 @@ namespace NativeAIO.Screens
             try
             {
                 List<AudioPick.Track> tracks = AudioTracks(p);
-                cur = p.AudioTrackInfo.Selected;
+                cur = SelectedAudio(p.AudioTrackInfo);
                 List<string> codes = AudioPick.Codes(inputs.Languages, source);
                 t = AudioPick.Choose(tracks, cur, codes, inputs.PreferDefault, inputs.Order, out why);
                 AudioPick.Track exact = ExactTracks.Resolve(inputs.Exact, tracks);
@@ -1323,13 +1556,14 @@ namespace NativeAIO.Screens
                 log = $"{tracks.Count} pistes [{string.Join(" ", langs)}] ({ServerTracks("Audio").Count} au serveur), lecteur {cur}, "
                     + $"langues [{string.Join(", ", codes)}]{(inputs.ShowPick != null ? " (série : " + inputs.ShowPick + ")" : "")}"
                     + (inputs.PreferDefault ? ", défaut d'abord" : "")
-                    + (inputs.Exact != null ? $", exacte « {inputs.Exact} »" : "");
+                    + (inputs.Exact != null ? $", exacte « {inputs.Exact} »" : "")
+                    + (AudioReversed ? ", ordre du lecteur inversé (HLS en direct)" : "");
             }
             catch (Exception e) { Probe.Log("audio", "pistes illisibles : " + e.Message); return -1; }
             if (t == null || t.Index == cur) { Probe.Log("audio", log + $" : piste {cur} gardée ({why})"); return -1; }
             try
             {
-                p.AudioTrackInfo.Selected = t.Index;
+                SelectAudio(p.AudioTrackInfo, t.Index);
                 Probe.Log("audio", log + $" : piste {t.Index} ({why}), posée avant le démarrage en {clock.ElapsedMilliseconds - t0} ms");
                 return -1;
             }
@@ -1417,7 +1651,7 @@ namespace NativeAIO.Screens
             {
                 List<SubtitlePick.Track> file = FileSubTracks(p, false);
                 List<SubtitlePick.Track> server = ServerSubTracks();
-                int a = audioIndex >= 0 ? audioIndex : p.AudioTrackInfo.Selected;
+                int a = audioIndex >= 0 ? audioIndex : SelectedAudio(p.AudioTrackInfo);
                 string audioLang = AudioTracks(p).Find(x => x.Index == a)?.Lang;
                 SubtitlePick.Track t = SubtitlePick.Choose(file, server, audioLang, inputs, out string why);
                 if (inputs.Exact != null)
@@ -1615,7 +1849,7 @@ namespace NativeAIO.Screens
             {
                 if (panelKind == "audio")
                 {
-                    player.AudioTrackInfo.Selected = it.Value;
+                    SelectAudio(player.AudioTrackInfo, it.Value);
                     reporter?.Progress("AudioTrackChange", positionMs, !playing, AudioIndex(), SubtitleIndex());
                     RememberAudio(it.Value);
                 }
@@ -1700,6 +1934,32 @@ namespace NativeAIO.Screens
             List<MediaStream> l = ServerSubs();
             int k = subtitleChoice - ServerBase;
             return k < l.Count ? l[k] : null;
+        }
+
+        // Version complète d'une liste allégée (Library.LightVersions) : la réponse pour cette
+        // version seule, qui contient aussi les sous-titres des addons (AskSubtitles inutile).
+        // Rend null si tout va bien, sinon le message d'erreur.
+        async Task<string> Complete(Source s)
+        {
+            long t0 = clock.ElapsedMilliseconds;
+            PlaybackInfo info;
+            try { info = await Library.Version(target.Id, s); }
+            catch (Exception e) { return "version : " + (e is ApiError a ? "HTTP " + a.Status : e.GetType().Name); }
+            Source got = null;
+            foreach (Source x in info?.MediaSources ?? new Source[0])
+                if (x.Type != "Placeholder" && (got == null || (x.Aio?.Id ?? x.Id) == (s.Aio?.Id ?? s.Id))) got = x;
+            if (got == null) return "version : réponse vide";
+            s.Path = got.Path;
+            s.Container = got.Container;
+            s.Bitrate = got.Bitrate;
+            s.IsInfiniteStream = got.IsInfiniteStream;
+            s.MediaStreams = got.MediaStreams;
+            s.DefaultAudioStreamIndex = got.DefaultAudioStreamIndex;
+            if (got.Aio != null) s.Aio = got.Aio;
+            s.Light = false;
+            s.SubtitlesAsked = true;
+            Probe.Log("versions", $"version complète reçue en {clock.ElapsedMilliseconds - t0} ms");
+            return null;
         }
 
         // Sous-titres des addons du serveur : demandés pour la version lue, une fois, après le
@@ -1880,7 +2140,9 @@ namespace NativeAIO.Screens
             if (subtitleEvents <= 6) Probe.Log("subs", $"réplique {subtitleEvents} du lecteur : {text?.Length ?? 0} caractères, {duration} ms, à {PosAt(at)} ms");
             if (subtitleChoice >= 0 && subtitleChoice < ServerBase)
             {
-                SetSubText(text);
+                // Texte du fichier tel que la TV le donne : balises ASS ({\an8}…) et HTML
+                // retirées comme pour les sous-titres du serveur (vu sur la TV, 2026-12-11).
+                SetSubText(string.IsNullOrEmpty(text) ? text : Subtitles.Plain(text.Replace("\\N", "\n").Replace("\\n", "\n")));
                 subtitleHide?.Stop();
                 if (string.IsNullOrEmpty(text)) return;
                 // Un seul minuteur, relancé à chaque réplique avec sa durée (au lieu d'un nouveau
@@ -2465,7 +2727,7 @@ namespace NativeAIO.Screens
                 if (text != skipText)
                 {
                     skipText = text;
-                    SizeAction(skipBox, skipInner, skipLabel, 64 + text.Length * 10); // largeur estimée (18 pt)
+                    SizeAction(skipBox, skipInner, skipLabel, 64 + Lang.Len(text) * 10); // largeur estimée (18 pt)
                     skipLabel.Text = text;
                 }
                 bool focused = !controlsShown || zone == Zone.Skip;
@@ -2711,6 +2973,15 @@ namespace NativeAIO.Screens
             Probe.Log("ending", version == null ? "aucune version : liste des liens"
                 : $"version {playable.IndexOf(version) + 1}/{playable.Count}" + (source.Aio?.BingeGroup != null && version.Aio?.BingeGroup == source.Aio.BingeGroup ? ", même groupe" : ", première"));
             Playback.Chained = true;
+            // Passé l'invite de l'épisode suivant, partir vers lui compte comme vu jusqu'au bout,
+            // où que soit le seuil du serveur : l'arrêt envoie la fin (web, next-episode.tsx,
+            // 2026-12-10). Pas pour l'épisode précédent.
+            int promptAt = next != null ? PromptAt() : -1;
+            if (which == null && promptAt >= 0 && positionMs >= promptAt)
+            {
+                finishing = true;
+                Probe.Log("ending", $"passé l'invite ({positionMs} ≥ {promptAt} ms) : arrêt envoyé à la fin");
+            }
             guard.Run("PlayNext", () =>
             {
                 if (version != null) Nav.Replace(new PlayerScreen(ep, show, version, playable, info.PlaySessionId, resume, nextChain, info.MediaSources));
@@ -2819,7 +3090,7 @@ namespace NativeAIO.Screens
 
         void Notice(string text, int ms)
         {
-            int w = Math.Min(1300, 64 + text.Length * 13);
+            int w = Math.Min(1300, 64 + Lang.Len(text) * 13);
             noticeLabel.Text = text;
             noticeLabel.Size = new Size(w, 56);
             noticeBox.Size = new Size(w, 56);
@@ -2872,7 +3143,7 @@ namespace NativeAIO.Screens
                 pauseTimer.Tick += (s, e) => { guard.Run("PauseScreen", ShowPause); return false; };
                 pauseTimer.Start();
             }
-            // Cachée après 5 s de lecture sans appui ; reste affichée en pause ou panneau ouvert.
+            // Cachée après 3 s (Theme.ControlsMs) de lecture sans appui ; reste affichée en pause ou panneau ouvert.
             if (panelKind != null || !IsPlaying()) return;
             hideTimer = new Timer(HideAfter);
             hideTimer.Tick += (s, e) => { guard.Run("Hide", HideControls); return false; };
@@ -2905,7 +3176,7 @@ namespace NativeAIO.Screens
             }
             timesTotal.Text = "/ " + (durationMs > 0 ? Library.Clock(durationMs * Playback.TicksPerMs) : "--:--")
                 + (pendingSeek >= 0 ? "   (" + (pendingSeek >= positionMs ? "+" : "−") + Library.Clock(Math.Abs(pendingSeek - positionMs) * Playback.TicksPerMs) + ")" : "");
-            endsAt.Text = durationMs > 0 ? Lang.T("player.ends_at", DateTime.Now.AddMilliseconds(durationMs - pos).ToString("HH:mm")) : "";
+            endsAt.Text = durationMs > 0 ? Lang.T("player.ends_at", DateTime.Now.AddMilliseconds((durationMs - pos) / chosenRate).ToString("HH:mm")) : "";
             float f = durationMs > 0 ? Math.Max(0f, Math.Min(1f, pos / (float)durationMs)) : 0f;
             bool onBar = zone == Zone.Bar && panelKind == null && !(cardShown && onCard);
             int h = onBar ? 6 : 4;
@@ -2937,6 +3208,7 @@ namespace NativeAIO.Screens
                 case Btn.Forward: return Lang.T("player.tip_forward");
                 case Btn.Next: return Lang.T("player.tip_next", next != null ? Library.Code(next) ?? next.Name ?? "" : "");
                 case Btn.Prev: return Lang.T("player.tip_prev", prev != null ? Library.Code(prev) ?? prev.Name ?? "" : "");
+                case Btn.Chapters: return Lang.T("player.chapters");
                 case Btn.Versions: return Lang.T("player.tip_versions");
                 case Btn.Audio: return Lang.T("player.tip_audio");
                 case Btn.Subtitles: return Lang.T("player.tip_subtitles");
@@ -2949,7 +3221,7 @@ namespace NativeAIO.Screens
         void ShowTip()
         {
             string text = TipText(BtnOrder[btnFocus]);
-            int w = 40 + text.Length * 10;
+            int w = 40 + Lang.Len(text) * 10;
             int x = (int)btnBox[btnFocus].PositionX + BtnD / 2 - w / 2;
             x = Math.Max(Margin - 12, Math.Min(1920 - Margin + 12 - w, x));
             tipLabel.Text = text;
@@ -2968,6 +3240,7 @@ namespace NativeAIO.Screens
                 case Btn.Forward: SeekBy(Step); break;
                 case Btn.Next: PlayOn(false); break;
                 case Btn.Prev: if (prev != null && !leaving) PlayNext(0, prev); break;
+                case Btn.Chapters: OpenPanel("chapters"); break;
                 case Btn.Versions: OpenPanel("versions"); break;
                 case Btn.Audio: OpenPanel("audio"); break;
                 case Btn.Subtitles: OpenPanel("subtitles"); break;
@@ -3018,6 +3291,8 @@ namespace NativeAIO.Screens
                 case "XF86AudioRewind": SeekBy(-Step); return true;
                 case "XF86AudioForward": SeekBy(Step); return true;
                 case "XF86AudioStop": Nav.Back(); return true;
+                case "XF86RaiseChannel": if (!ChapterStep(1)) Ignored(); return true;
+                case "XF86LowerChannel": if (!ChapterStep(-1)) Ignored(); return true;
             }
             if (failed)
             {
@@ -3152,7 +3427,7 @@ namespace NativeAIO.Screens
         {
             holding = false;
             HideNotice();
-            SetRate(1f);
+            SetRate(chosenRate);
         }
 
         // Hors du fil d'interface (les appels au lecteur bloquent, LECONS.md).

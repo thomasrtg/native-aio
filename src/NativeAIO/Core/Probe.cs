@@ -225,7 +225,8 @@ namespace NativeAIO.Core
                         string pid = q["id"];
                         if (string.IsNullOrEmpty(pid)) { res.StatusCode = 400; await Send(res, "paramètre id manquant"); break; }
                         if (!long.TryParse(q["max"], out long max) || max <= 0) max = 10000000;
-                        await Send(res, await OnUiAsync(() => App.Current.ProbePlay(pid, max)));
+                        int.TryParse(q["n"], out int pn);
+                        await Send(res, await OnUiAsync(() => App.Current.ProbePlay(pid, max, pn)));
                         break;
                     case "/home":
                         await Send(res, await OnUi(() => App.Current.ProbeHome()));
@@ -259,13 +260,42 @@ namespace NativeAIO.Core
                         Link.Fake(down);
                         await Send(res, "ok");
                         break;
+                    case "/remind":
+                        // Rappel posé sur la chaîne ch, programme « title » commençant dans S secondes
+                        // (négatif : déjà commencé) ; la fenêtre vient au contrôle suivant (15 s au plus).
+                        if (string.IsNullOrEmpty(q["ch"]) || !int.TryParse(q["in"], out int inS)) { res.StatusCode = 400; await Send(res, "paramètres ch, name, title, in (secondes) attendus"); break; }
+                        string rch = q["ch"], rname = q["name"] ?? "", rtitle = q["title"] ?? "Essai";
+                        await Send(res, await OnUi(() =>
+                        {
+                            LiveTv.AddReminder(new LiveTv.Reminder { Id = "probe-" + DateTime.UtcNow.Ticks, ChannelId = rch, ChannelName = rname, Title = rtitle, Start = DateTime.UtcNow.AddSeconds(inS) });
+                            Log("probe", "rappel posé : " + rtitle + " dans " + inS + " s");
+                            return "ok";
+                        }));
+                        break;
+                    case "/light":
+                        // Liste des versions allégée (essai) : on=1 / on=0 ; sans paramètre, l'état.
+                        if (q["on"] != null) { Library.LightVersions = q["on"] == "1"; Library.Forget(); }
+                        Log("probe", "liste allégée : " + (Library.LightVersions ? "oui" : "non"));
+                        await Send(res, Library.LightVersions ? "allégée" : "complète");
+                        break;
+                    case "/fail":
+                        // Panne simulée sur la lecture en cours : kind=error (défaut), refuse, stall.
+                        string fkind = q["kind"] ?? "error";
+                        await Send(res, await OnUi(() =>
+                        {
+                            var ps = NativeAIO.Screens.PlayerScreen.Shown;
+                            string r = ps == null || ps.Closed ? "aucun lecteur" : ps.ProbeFail(fkind);
+                            Log("probe", "panne " + fkind + " : " + r);
+                            return r;
+                        }));
+                        break;
                     case "/quit":
                         await Send(res, "ok");
                         ui.Post(_ => App.Current.Exit(), null);
                         break;
                     default:
                         res.StatusCode = 404;
-                        await Send(res, "/metrics /events?since=N /key?k=Down /shot /gc /reset /quit /open?id= /play?id=&max= /home /crash /text?v= /link?down=S");
+                        await Send(res, "/metrics /events?since=N /key?k=Down /shot /gc /reset /quit /open?id= /play?id=&max= /home /crash /text?v= /link?down=S /remind?ch=&name=&title=&in=S /fail?kind=error|refuse|stall /light?on=1|0");
                         break;
                 }
             }

@@ -5,6 +5,7 @@
 // OK passe au choix suivant (Next), comme Découvrir ; Gauche/Droite quittent la rangée.
 using System;
 using System.Collections.Generic;
+using NativeAIO.Core;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 using Size = Tizen.NUI.Size;
@@ -54,7 +55,7 @@ namespace NativeAIO.Ui
             {
                 var label = new TextLabel { PointSize = 18, Text = t };
                 float tw = label.NaturalSize2D.Width;
-                if (tw <= 0) tw = t.Length * 12;
+                if (tw <= 0) tw = Lang.Len(t) * 12;
                 int w = Math.Max(MinW, (int)tw + 44);
                 label.Position = new Position(px, Pad);
                 label.Size = new Size(w, PillH);
@@ -80,6 +81,9 @@ namespace NativeAIO.Ui
             Recolor();
             Focus(focused);
         }
+
+        // Place d'une pastille dans la rangée (pour faire défiler une longue rangée).
+        public (int x, int w) Spot(int i) => spots[i];
 
         public void Focus(bool on)
         {

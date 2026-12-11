@@ -162,7 +162,7 @@ namespace NativeAIO.Screens
             foreach (int i in visible)
             {
                 string text = ButtonText(buttons[i].Key);
-                int w = 56 + 28 + text.Length * 13;
+                int w = 56 + 28 + Lang.Len(text) * 13;
                 buttons[i].Label.Text = text;
                 buttons[i].Label.SizeWidth = w - 56;
                 buttons[i].Box.SizeWidth = w;

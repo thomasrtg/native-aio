@@ -274,8 +274,10 @@ namespace NativeAIO.Ui
             string t = r.HelpLabel.Text;
             if (string.IsNullOrEmpty(t)) return 0;
             int perLine = Math.Max(1, (int)(r.HelpLabel.SizeWidth / HelpCharPx));
-            return Math.Min(4, (t.Length + perLine - 1) / perLine);
+            int units = Lang.Len(t);
+            return Math.Min(4, (units + perLine - 1) / perLine);
         }
+
 
         static float RowHeight(Row r)
         {

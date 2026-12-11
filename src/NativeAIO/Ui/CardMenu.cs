@@ -207,6 +207,13 @@ namespace NativeAIO.Ui
                         Keep(it, d);
                         it.UserData.IsFavorite = d?.IsFavorite ?? !favorite;
                     }));
+            // Épisode de « À suivre » : abandonner sa série (item-menu.tsx du web, 2026-12-07), si
+            // le serveur le permet. L'accueil est ensuite redemandé : la série sort de la rangée.
+            if (episode && it.FromNextUp && Library.CanDrop)
+                Add(Lang.T("item.drop"), "menu_drop", () => Send(it, "série abandonnée", async () =>
+                {
+                    await Library.SetDropped(it.SeriesId, true);
+                }, wide: true));
             if (it.Type == "Movie" || it.Type == "Series" || it.Type == "Episode")
             {
                 double? r = it.UserData?.Rating;

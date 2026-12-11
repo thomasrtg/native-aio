@@ -216,6 +216,8 @@ namespace NativeAIO.Ui
         void Go(int step, bool keepButton = false)
         {
             if (items.Count < 2) return;
+            rest?.Stop();
+            Changing?.Invoke();
             index = (index + step + items.Count) % items.Count;
             if (!keepButton) { button = 0; toLast = step < 0; }
             PaintDots();
@@ -451,7 +453,7 @@ namespace NativeAIO.Ui
         {
             if (!entered || !imageShown || completeFired || closed) return;
             completeFired = true;
-            if (!Following) return;
+            if (!Following) { ArmRest(); return; }
             int s = step;
             Probe.Log("hero", $"titre complet {Environment.TickCount - appliedAt} ms après le changement");
             PrepareVideo();
@@ -662,7 +664,7 @@ namespace NativeAIO.Ui
             foreach (Btn b in canPlay ? new[] { play, info } : new[] { info })
             {
                 float tw = b.Label.NaturalSize2D.Width;
-                if (tw <= 0) tw = b.Label.Text.Length * 13;
+                if (tw <= 0) tw = Lang.Len(b.Label.Text) * 13;
                 int w = 24 + IconSize + 12 + (int)tw + 28;
                 b.Box.Size = new Size(w, Theme.ButtonHeight);
                 b.Label.Size = new Size((int)tw + 8, Theme.ButtonHeight);
@@ -711,7 +713,67 @@ namespace NativeAIO.Ui
         {
             if (on && !focused) button = 0;
             focused = on;
+            if (!on && (chosen || held)) { chosen = false; rest?.Stop(); Hold(false); }
             Paint();
+        }
+
+        // ---- Bande-annonce du titre choisi (bannière qui défile), comme le web (hero.tsx,
+        // 2026-11-10) : seulement un titre où l'on est allé soi-même (Gauche / Droite), pas
+        // celui montré à l'ouverture ; après 2,5 s sur lui, la bannière gardant le focus.
+        // Jouée jusqu'au bout : pas de nouvelle tant qu'on ne change pas de titre. Le
+        // défilement attend pendant ce temps (repris à la fin, sans bande-annonce, ou en
+        // quittant la bannière).
+
+        const int RestMs = 2500;  // TRAILER_REST_MS du web
+        public Action<Item> Rested; // le titre choisi est resté 2,5 s : sa bande-annonce peut partir
+        public Action Changing;     // changement de titre demandé (la bande-annonce en cours s'arrête)
+        bool chosen, held;
+        string playedId;
+        Timer rest; // gardé dans un champ, sinon il s'arrête
+
+        // Défilement suspendu (on) ou repris.
+        public void Hold(bool on)
+        {
+            if (held == on) return;
+            held = on;
+            Restart();
+        }
+
+        // Bande-annonce de ce titre jouée jusqu'au bout.
+        public void Played(Item it)
+        {
+            playedId = it?.Id;
+            Hold(false);
+        }
+
+        // Gauche / Droite vers un autre titre : choisi par l'utilisateur.
+        void Choose()
+        {
+            if (Following) return;
+            chosen = true;
+            playedId = null;
+            rest?.Stop();
+            Hold(true);
+        }
+
+        void ArmRest()
+        {
+            rest?.Stop();
+            Item it = front?.Item;
+            if (!chosen || !focused || closed || Rested == null || it == null || it.Id == playedId) return;
+            int s = step;
+            rest = new Timer(RestMs);
+            rest.Tick += (o, e) =>
+            {
+                if (!closed) guard("HeroRest", () =>
+                {
+                    if (s != step || !chosen || !focused || front?.Item != it) return;
+                    Probe.Log("hero", "titre choisi resté 2,5 s : bande-annonce demandée");
+                    Rested(it);
+                });
+                return false;
+            };
+            rest.Start();
         }
 
         // Faux : Gauche depuis le premier bouton du premier titre (la barre latérale).
@@ -721,6 +783,7 @@ namespace NativeAIO.Ui
             Restart();
             if (button > 0) { button--; Paint(); return true; }
             if (index == 0) return false;
+            Choose();
             Go(-1);
             return true;
         }
@@ -733,6 +796,7 @@ namespace NativeAIO.Ui
             int shown = Playable(Showing) ? 2 : 1;
             if (button < shown - 1) { button++; Paint(); return true; }
             if (items.Count < 2) return false;
+            Choose();
             Go(1);
             return true;
         }
@@ -949,7 +1013,7 @@ namespace NativeAIO.Ui
         {
             rotate?.Stop();
             rotate = null;
-            if (!running || closed || items.Count < 2 || Following) return;
+            if (!running || closed || items.Count < 2 || Following || held) return;
             rotate = new Timer((uint)(Prefs.HeroSeconds * 1000)); // réglage « Durée de chaque titre », relu à chaque fois
             rotate.Tick += (s, e) => { if (!closed) guard("HeroRotate", () => { rotate = null; Go(1, keepButton: true); Restart(); }); return false; };
             rotate.Start();

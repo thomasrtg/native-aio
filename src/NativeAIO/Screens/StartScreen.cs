@@ -56,7 +56,7 @@ namespace NativeAIO.Screens
             return root;
         }
 
-        // Logo, nom et barre de chargement, aussi montrés pendant la connexion par téléphone (PhoneScreen).
+        // Logo, nom et barre de chargement, aussi montrés pendant la connexion par téléphone (PhonePanel).
         public static View Splash(out Streak streak)
         {
             var splash = new View { Size = new Size(1920, 1080) };

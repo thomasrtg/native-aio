@@ -60,7 +60,7 @@ namespace NativeAIO.Ui
             string text = Lang.T("link.lost");
             label.Text = text;
             int tw = (int)label.NaturalSize2D.Width;
-            if (tw <= 0) tw = text.Length * 9;
+            if (tw <= 0) tw = Lang.Len(text) * 9;
             int w = Pad + tw + Gap + Icon + Pad;
             label.Size = new Size(tw, H);
             label.Position = new Position(Pad, 0);

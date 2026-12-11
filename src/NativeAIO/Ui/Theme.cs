@@ -104,6 +104,7 @@ namespace NativeAIO.Ui
         // ---- Animations (ms) ----
         public const int Fade = 300;         // fondus
         public const int Slide = 200;        // déplacements, glissements, grossissements
+        public const int ControlsMs = 3000;  // contrôles du lecteur et bandeau du direct cachés après 3 s sans touche (demande de l'auteur, 2026-12-10)
         // Dynamique commune du focus dans une liste et du défilement d'une liste (demande de
         // l'auteur, 2026-11-19 : celle de la boîte de choix des Paramètres, partout) : Slide ms,
         // ralentie à la fin. La changer ici la change partout (Ui/Highlight, Ui/Picker…).

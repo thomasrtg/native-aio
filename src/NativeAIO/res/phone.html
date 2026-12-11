@@ -7,12 +7,16 @@
 <meta name="referrer" content="no-referrer">
 <title>Native AIO</title>
 <!-- Page servie par la TV au téléphone (Core/PhoneLink.cs) : mêmes écrans que la TV
-     (Ui/AuthPage.cs), aux tailles du web (carte de 384 px, environ 2/3 de la TV). -->
+     (Ui/AuthPage.cs), aux tailles du web (carte de 384 px, environ 2/3 de la TV).
+     Depuis le 2026-12-11 (demande de l'auteur) : adresse connue de la TV envoyée d'office, carte
+     « Se connecter » avec le code de connexion rapide en haut, puis « OU » et l'identifiant ;
+     aucun champ sélectionné d'office (le clavier du téléphone ne s'ouvre pas tout seul). -->
 <style>
 :root { --bg: #0A0A0A; --accent: #2E7DA6; }
 /* Police du code de connexion rapide, celle de la TV (servie par la TV). */
 @font-face { font-family: 'Cousine'; src: url(/code.ttf) format('truetype'); font-display: swap; }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { background: var(--bg); }
 body {
   margin: 0; min-height: 100vh; min-height: 100dvh;
@@ -62,10 +66,14 @@ button {
 }
 .pill:focus-visible, .pill:active { outline: none; background: #fff; color: #0A0D12; }
 .code {
-  height: 56px; display: flex; align-items: center; justify-content: center;
-  font: 32px/1 'Cousine', ui-monospace, 'Courier New', monospace; color: #fff;
+  height: 72px; display: flex; align-items: center; justify-content: center;
+  font: 48px/1 'Cousine', ui-monospace, 'Courier New', monospace; color: #fff;
 }
 .code:empty { display: none; }
+.center { margin: 0; text-align: center; }
+/* Ligne « OU » entre la connexion rapide et l'identifiant. */
+.or { display: flex; align-items: center; gap: 12px; color: #9CA3AF; font-weight: 600; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: #262626; }
 </style>
 <script>
 var S = /*STATE*/null;
@@ -91,7 +99,12 @@ if (S) {
   </form>
 
   <form class="card" id="signin" hidden novalidate>
-    <div class="head"><h1 data-t="signin.title"></h1><p class="help" data-t="signin.help"></p></div>
+    <div class="head"><h1 data-t="signin.title"></h1><p class="help" id="quickuse" data-t="signin.quick_use" hidden></p></div>
+    <div class="code" id="code"></div>
+    <p class="status q" id="qstatus"></p>
+    <div class="links" id="retrybox" hidden><button class="pill" type="button" id="retry" data-t="quick.new_code"></button></div>
+    <div class="or" id="or" hidden><span data-t="auth.or"></span></div>
+    <p class="help center" data-t="signin.help"></p>
     <div>
       <label for="username"><span data-t="signin.username"></span> <b>*</b></label>
       <input id="username" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
@@ -103,18 +116,9 @@ if (S) {
     <p class="status"></p>
     <button class="main" type="submit" data-t="signin.submit"></button>
     <div class="links">
-      <button class="pill" type="button" id="quickgo" data-t="signin.quick_connect" hidden></button>
       <button class="pill" type="button" id="change" data-t="signin.change_server"></button>
     </div>
   </form>
-
-  <div class="card" id="quick" hidden>
-    <div class="head"><h1 data-t="quick.title"></h1><p class="help" data-t="quick.hint"></p></div>
-    <div class="code" id="code"></div>
-    <p class="status"></p>
-    <button class="main" type="button" id="retry" data-t="quick.new_code" hidden></button>
-    <div class="links"><button class="pill" type="button" id="quickback" data-t="auth.back"></button></div>
-  </div>
 
   <div class="card" id="done" hidden>
     <div class="head"><h1 data-t="phone.done_title"></h1><p class="help" data-t="phone.done_help"></p></div>
@@ -135,14 +139,14 @@ if (S) {
   [].forEach.call(document.querySelectorAll('[data-t]'), function (e) { e.textContent = text(e.getAttribute('data-t')); });
   [].forEach.call(document.querySelectorAll('[data-p]'), function (e) { e.placeholder = text(e.getAttribute('data-p')); });
 
+  // Aucun champ sélectionné d'office : le clavier du téléphone ne s'ouvre que si on touche un champ.
   function show(id) {
-    ['server', 'signin', 'quick', 'done', 'invalid'].forEach(function (c) { $(c).hidden = c !== id; });
-    var first = $(id).querySelector('input');
-    if (first && !first.value) first.focus();
+    ['server', 'signin', 'done', 'invalid'].forEach(function (c) { $(c).hidden = c !== id; });
   }
 
+  // Ligne de message d'une carte (celle de la connexion rapide à part : qstatus).
   function status(card, msg, error) {
-    var p = $(card).querySelector('.status');
+    var p = card === 'quick' ? $('qstatus') : $(card).querySelector('.status:not(.q)');
     p.textContent = msg || '';
     p.className = 'status' + (error ? ' error' : '');
   }
@@ -175,13 +179,19 @@ if (S) {
   if (!S || !S.ok) { show('invalid'); return; }
 
   $('address').value = S.address || '';
+  // Serveur trouvé : carte « Se connecter », connexion rapide lancée d'office si le serveur la propose.
+  function checkServer() {
+    send('server', 'server', { address: $('address').value }, text('server.checking'), function (r) {
+      ['quickuse', 'or'].forEach(function (id) { $(id).hidden = !r.quick; });
+      status('signin', '', false);
+      show('signin');
+      if (r.quick) startQuick(); else { stopQuick(); $('code').textContent = ''; status('quick', '', false); $('retrybox').hidden = true; }
+    });
+  }
   $('server').addEventListener('submit', function (e) {
     e.preventDefault();
     if (document.activeElement) document.activeElement.blur();
-    send('server', 'server', { address: $('address').value }, text('server.checking'), function (r) {
-      $('quickgo').hidden = !r.quick;
-      show('signin');
-    });
+    checkServer();
   });
   $('signin').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -189,6 +199,7 @@ if (S) {
     if (document.activeElement) document.activeElement.blur();
     send('signin', 'signin', { username: $('username').value, password: $('password').value }, text('signin.busy'), function () {
       $('password').value = '';
+      stopQuick();
       show('done');
     });
   });
@@ -196,7 +207,7 @@ if (S) {
   $('username').addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); $('password').focus(); }
   });
-  $('change').addEventListener('click', function () { status('signin', '', false); show('server'); });
+  $('change').addEventListener('click', function () { stopQuick(); status('signin', '', false); show('server'); });
 
   // Connexion rapide, comme sur la TV : la TV demande un code au serveur et vérifie elle-même
   // s'il est approuvé ; le téléphone affiche le code et demande à la TV toutes les 3 s où elle en
@@ -206,13 +217,13 @@ if (S) {
   function quickFail(msg) {
     $('code').textContent = '';
     status('quick', msg, true);
-    $('retry').hidden = false;
+    $('retrybox').hidden = false;
   }
   function startQuick() {
     stopQuick();
     var mine = round;
     $('code').textContent = '';
-    $('retry').hidden = true;
+    $('retrybox').hidden = true;
     status('quick', '', false);
     ask('quick', {}, function (r) {
       if (mine !== round) return;
@@ -237,15 +248,17 @@ if (S) {
       poll = setTimeout(checkNow, 3000);
     });
   }
-  $('quickgo').addEventListener('click', function () { status('signin', '', false); show('quick'); startQuick(); });
   $('retry').addEventListener('click', startQuick);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && checkNow) checkNow();
   });
-  $('quickback').addEventListener('click', function () { stopQuick(); show('signin'); });
 
+  // Adresse connue de la TV : envoyée d'office, la page passe seule à « Se connecter ».
   show('server');
-  ask('hello', {}, function (r) { if (r && r.error && !r.ok) { status('server', r.error, true); } });
+  ask('hello', {}, function (r) {
+    if (r && r.error && !r.ok) { status('server', r.error, true); return; }
+    if ($('address').value.trim()) checkServer();
+  });
 })();
 </script>
 </body>

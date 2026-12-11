@@ -133,7 +133,7 @@ namespace NativeAIO.Core
         public static bool RememberSubtitles { get => ConfigFlag("RememberSubtitleSelections"); set => SetConfig("RememberSubtitleSelections", value); }
 
         // Apparence des sous-titres (compte W, comme le web : lib/settings.ts subtitleLook).
-        public static readonly string[] SubtitleSizes = { "small", "normal", "large", "huge" };
+        public static readonly string[] SubtitleSizes = { "tiny", "small", "normal", "large", "huge" };
         public static readonly string[] SubtitleFonts = { "default", "sans-serif", "serif", "monospace", "serif-monospace", "casual", "cursive" };
         public static readonly string[] SubtitleOutlines = { "none", "thin", "normal", "thick" };
         // Couleurs proposées par le web sur TV (ui/src/color-input : pas de sélecteur libre).
@@ -226,6 +226,54 @@ namespace NativeAIO.Core
             }
         }
 
+        // Gardé sur la TV, comme le web (failover.enabled, 2026-11-23) : passer seul à la version
+        // suivante quand une version ne démarre pas, s'arrête ou reste bloquée. Oui par défaut.
+        const string FailoverPref = "play.failover";
+        static bool? failover;
+        public static bool Failover
+        {
+            get
+            {
+                if (failover == null)
+                {
+                    bool v = true;
+                    try { if (Preference.Contains(FailoverPref)) v = Preference.Get<bool>(FailoverPref); } catch (Exception) { }
+                    failover = v;
+                }
+                return failover.Value;
+            }
+            set
+            {
+                failover = value;
+                Save(() => Preference.Set(FailoverPref, value));
+            }
+        }
+
+        // Gardé sur la TV, comme le web (subtitleLook.hdrBrightness, 2026-12-10) : luminosité des
+        // sous-titres sur une vidéo HDR, en %. 80 par défaut sur une TV : le texte y paraît bien
+        // plus clair que le blanc de l'image.
+        public static readonly int[] HdrBrightnesses = { 100, 90, 80, 70, 60, 50, 40 };
+        const string HdrBrightPref = "subtitle.hdr_brightness";
+        static int? hdrBright;
+        public static int SubtitleHdrBrightness
+        {
+            get
+            {
+                if (hdrBright == null)
+                {
+                    int v = 80;
+                    try { if (Preference.Contains(HdrBrightPref)) v = Preference.Get<int>(HdrBrightPref); } catch (Exception) { }
+                    hdrBright = Array.IndexOf(HdrBrightnesses, v) >= 0 ? v : 80;
+                }
+                return hdrBright.Value;
+            }
+            set
+            {
+                hdrBright = value;
+                Save(() => Preference.Set(HdrBrightPref, value));
+            }
+        }
+
         // Gardé sur la TV, comme le web : « Qui regarde ? » à l'ouverture et au retour après
         // une demi-heure. Oui par défaut (le web : non), comportement de Native AIO avant le réglage.
         const string AskWhoPref = "who.ask";
@@ -251,8 +299,14 @@ namespace NativeAIO.Core
 
         // Interface (web : settings.interface)
         public static readonly string[] PosterSizes = { "small", "medium", "large" };
-        public static bool MergeNextUp { get => Flag("mergeNextUp", false); set => SetFlag("mergeNextUp", value, false); }
+        // Activé par défaut depuis le web du 2026-12-07 (d5becebe).
+        public static bool MergeNextUp { get => Flag("mergeNextUp", true); set => SetFlag("mergeNextUp", value, true); }
         public static bool CombineSearch { get => Flag("combineSearch", false); set => SetFlag("combineSearch", value, false); }
+        // TV en direct (web : settings.interface.liveTv, compte W) : sur l'accueil et dans la
+        // navigation (home, par défaut), dans la navigation seulement (nav), masquée (off : ni
+        // barre latérale, ni accueil, ni recherche).
+        public static readonly string[] LiveTvPlaces = { "home", "nav", "off" };
+        public static string LiveTv { get => Choice("liveTv", LiveTvPlaces, "home"); set => SetChoice("liveTv", value, "home"); }
         // Flou des épisodes pas commencés (web : settings.interface.blurSpoilers), non par défaut.
         public static bool BlurSpoilers { get => Flag("blurSpoilers", false); set => SetFlag("blurSpoilers", value, false); }
         public static string PosterSize { get => Choice("posterSize", PosterSizes, "medium"); set => SetChoice("posterSize", value, "medium"); }

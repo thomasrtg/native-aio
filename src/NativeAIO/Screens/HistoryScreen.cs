@@ -543,7 +543,7 @@ namespace NativeAIO.Screens
             if (h.Sub.Length > 0)
             {
                 float w = t.NaturalSize2D.Width;
-                if (w <= 0) w = h.Title.Length * 15;
+                if (w <= 0) w = Lang.Len(h.Title) * 15;
                 h.Root.Add(new TextLabel { Position = new Position((int)w + 12, 0), Size = new Size(500, HeadH), PointSize = 15, TextColor = Muted, VerticalAlignment = VerticalAlignment.Bottom, Text = h.Sub });
             }
             pane.Add(h.Root);

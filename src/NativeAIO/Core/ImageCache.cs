@@ -324,11 +324,21 @@ namespace NativeAIO.Core
         }
 
         // Télécharge vers « file » ; renvoie l'extension d'après les premiers octets.
-        static async Task<string> Fetch(string url, string file)
+        // Renvoi vers une autre adresse (302…) suivi une ou deux fois. Logos des chaînes en direct :
+        // le serveur renvoie vers le site du fournisseur, souvent en http://, renvoi qu'un client
+        // .NET ne suit pas de lui-même depuis https:// (un navigateur, si). Les demandes d'images
+        // ne portent pas le jeton : rien du compte ne part vers ce site.
+        static async Task<string> Fetch(string url, string file, int hops = 0)
         {
             using (var res = await Api.Http.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead))
             {
-                if (!res.IsSuccessStatusCode) throw new Exception("HTTP " + (int)res.StatusCode);
+                int code = (int)res.StatusCode;
+                if (code >= 300 && code < 400 && res.Headers.Location != null && hops < 2)
+                {
+                    Uri next = res.Headers.Location.IsAbsoluteUri ? res.Headers.Location : new Uri(new Uri(url), res.Headers.Location);
+                    if (next.Scheme == "http" || next.Scheme == "https") return await Fetch(next.AbsoluteUri, file, hops + 1);
+                }
+                if (!res.IsSuccessStatusCode) throw new Exception("HTTP " + code);
                 using (var src = await res.Content.ReadAsStreamAsync())
                 using (var dst = new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.None, 16384, true))
                     await src.CopyToAsync(dst, 16384);

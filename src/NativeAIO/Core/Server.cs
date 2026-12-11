@@ -64,6 +64,8 @@ namespace NativeAIO.Core
         // peut être retrouvée à la reprise (LastVersions).
         [DataMember(Name = "versions")] public int? Versions;
         [DataMember(Name = "playedUpTo")] public int? PlayedUpTo;
+        // Séries abandonnées (« Drop show » du web) : sorties de « À suivre ».
+        [DataMember(Name = "dropped")] public int? Dropped;
     }
 
     [DataContract]

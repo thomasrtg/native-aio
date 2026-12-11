@@ -6,7 +6,9 @@
 //   3 premiers catalogues de l'accueil ; à partir de 2 lettres, 0,4 s après la dernière :
 //   une rangée Films et séries mélangés, ou deux rangées (réglage combineSearch du compte),
 //   « Dans le même esprit que » le titre regardé (sinon le premier résultat), puis
-//   Personnes en dernier (demande de l'auteur).
+//   Personnes (demande de l'auteur), puis Chaînes de la TV en direct (étape 2, comme le web :
+//   rangée « Chaînes » après les personnes, sauf si le réglage « TV en direct » la masque ;
+//   cartes en largeur au logo centré, nom et numéro dessous ; OK ouvre la chaîne en plein écran).
 //   Résultats triés par correspondance avec le texte tapé ;
 // - sous le clavier, la fiche du titre regardé (sinon du premier de l'écran) : son image
 //   en largeur avec le logo dessus, comme une carte ouverte de l'accueil, puis ses
@@ -18,6 +20,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using Tizen.Applications;
 using Tizen.NUI;
@@ -60,7 +63,7 @@ namespace NativeAIO.Screens
             public float Center => Col + Span / 2f;
         }
 
-        enum Kind { Chips, Posters, People }
+        enum Kind { Chips, Posters, People, Channels }
 
         // Un arrêt du focus à droite : la ligne des pastilles, ou une rangée de cartes.
         class Entry
@@ -111,7 +114,7 @@ namespace NativeAIO.Screens
         readonly Entry chipsEntry = new Entry { Kind = Kind.Chips, chips = new List<Chip>() };
         string chipsSig;
         readonly List<Entry> browse = new List<Entry>(); // avant de taper : Reprendre, catalogues
-        Entry mixed, movies, shows, people, similar;
+        Entry mixed, movies, shows, people, channels, similar;
         string similarName, similarFor; // titre dont la rangée « même esprit » montre les similaires
         readonly Dictionary<string, List<Item>> similarCache = new Dictionary<string, List<Item>>();
 
@@ -519,7 +522,7 @@ namespace NativeAIO.Screens
             query = q;
             gen++;
             foreach (Entry s in Results()) Drop(s);
-            mixed = movies = shows = people = similar = null;
+            mixed = movies = shows = people = channels = similar = null;
             similarFor = null;
             if (q.Length >= MinLength)
             {
@@ -530,6 +533,7 @@ namespace NativeAIO.Screens
                 }
                 else mixed = NewSection(Kind.Posters, "search.titles", "Movie,Series");
                 people = NewSection(Kind.People, "search.people", "Person");
+                if (LiveTv.Shown) channels = NewSection(Kind.Channels, "search.channels", "TvChannel");
                 foreach (Entry s in Results()) Fetch(s, q, gen);
             }
             if (focus != null && focus != chipsEntry && !browse.Contains(focus)) focus = null; // ses cartes ont disparu
@@ -544,6 +548,7 @@ namespace NativeAIO.Screens
             if (shows != null) yield return shows;
             if (similar != null) yield return similar;
             if (people != null) yield return people;
+            if (channels != null) yield return channels;
         }
 
         // Les rangées affichées : Reprendre et les catalogues tant qu'aucune recherche n'est lancée.
@@ -560,7 +565,7 @@ namespace NativeAIO.Screens
             long t0 = clock.ElapsedMilliseconds;
             ItemsResult r = null;
             Exception error = null;
-            try { r = await Library.Search(q, s.Types); }
+            try { r = s == channels ? new ItemsResult { Items = (await LiveTv.Search(q)).ToArray() } : await Library.Search(q, s.Types); }
             catch (Exception e) { error = e; }
             if (Closed || g != gen) return;
             long ms = clock.ElapsedMilliseconds - t0;
@@ -589,13 +594,13 @@ namespace NativeAIO.Screens
                         return words.TrueForAll(w => name.Exists(n => n.StartsWith(w, StringComparison.Ordinal)));
                     });
                 }
-                else list = Titles(list);
+                else if (s != channels) list = Titles(list);
                 // Les personnes gardent l'ordre du serveur, comme la version web (« de gaulle » :
                 // Charles de Gaulle d'abord) ; les titres sont triés par correspondance.
                 if (s != people) list = ByMatch(list, words);
                 Probe.Log("search", s.Types + " « " + q + " » : " + received + " reçus, " + list.Count + " gardés, " + ms + " ms");
                 Fill(s, list, ms);
-                if (s != people && similarFor == null && list.Count > 0) ShowSimilar(list[0]);
+                if (s != people && s != channels && similarFor == null && list.Count > 0) ShowSimilar(list[0]);
                 Layout();
             });
         }
@@ -608,8 +613,8 @@ namespace NativeAIO.Screens
             for (int i = 0; i < list.Count; i++)
             {
                 Item it = list[i];
-                string url = s.Kind == Kind.People
-                    ? Library.Image(it.Id, "Primary", it.ImageTags?.Primary, s.ImageH)
+                string url = s.Kind == Kind.People ? Library.Image(it.Id, "Primary", it.ImageTags?.Primary, s.ImageH)
+                    : s.Kind == Kind.Channels ? Library.Image(it.Id, "Primary", it.ImageTags?.Primary, s.TileW)
                     : Library.Poster(it, s.TileW);
                 s.Tiles.Add(new Tile { Sec = s, Index = i, Item = it, Url = url });
             }
@@ -694,11 +699,11 @@ namespace NativeAIO.Screens
 
         Entry NewSection(Kind kind, string titleKey, string types)
         {
-            bool round = kind == Kind.People;
+            bool round = kind == Kind.People, wide = kind == Kind.Channels;
             var s = new Entry
             {
                 Kind = kind, TitleKey = titleKey, Types = types,
-                TileW = round ? 160 : 180, ImageH = round ? 150 : 270, TextH = TitleH + CaptionH, Step = round ? 180 : 200,
+                TileW = round ? 160 : wide ? 320 : 180, ImageH = round ? 150 : wide ? 180 : 270, TextH = TitleH + CaptionH, Step = round ? 180 : wide ? 344 : 200,
             };
             s.Visible = Math.Max(1, (1920 - RightX) / s.Step);
             s.Height = SectionTitleH + s.ImageH + 12 + s.TextH + SectionGap;
@@ -799,7 +804,7 @@ namespace NativeAIO.Screens
             pane.Add(c.Box);
             // Largeur du texte : demandée à la TV (quelques pastilles courtes seulement).
             float w = c.Label.NaturalSize2D.Width;
-            if (w <= 0) w = text.Length * 13;
+            if (w <= 0) w = Lang.Len(text) * 13;
             c.Label.Size = new Size(w + 2, ChipH);
             c.Box.Size = new Size(w + 50, ChipH);
             chipsEntry.chips.Add(c);
@@ -946,9 +951,10 @@ namespace NativeAIO.Screens
                 PositionUsesPivotPoint = false,
                 Opacity = t.Index < s.First ? 0f : 1f,
             };
-            t.Ring = Theme.FocusRing(w, s.ImageH, round ? w / 2 : Theme.RadiusSmall);
+            int radius = round ? w / 2 : s.Kind == Kind.Channels ? Theme.RadiusLarge : Theme.RadiusSmall; // carte en largeur : 12 px (charte)
+            t.Ring = Theme.FocusRing(w, s.ImageH, radius);
             t.Ring.Position = new Position(x - Theme.RingOut, -Theme.RingOut);
-            t.Frame = new View { Position = new Position(x, 0), Size = new Size(w, s.ImageH), BackgroundColor = Theme.Placeholder }.Rounded(round ? w / 2 : Theme.RadiusSmall);
+            t.Frame = new View { Position = new Position(x, 0), Size = new Size(w, s.ImageH), BackgroundColor = Theme.Placeholder }.Rounded(radius);
             t.Ring.Hide();
             t.Root.Add(t.Ring);
             t.Root.Add(t.Frame);
@@ -963,6 +969,15 @@ namespace NativeAIO.Screens
             Item it = t.Item;
             t.Texted = true;
             bool round = s.Kind == Kind.People;
+            if (s.Kind == Kind.Channels)
+            {
+                // Chaîne : nom 18 pt, puis numéro et programme 15 pt gris (sans le réglage des affiches).
+                t.Root.Add(new TextLabel { Position = new Position(0, s.ImageH + 12), Size = new Size(s.TileW, TitleH), PointSize = Theme.SizeBody, Ellipsis = true, TextColor = Color.White, Text = it.Name ?? "" });
+                string line = string.Join("  ·  ", new[] { it.ChannelNumber, it.CurrentProgram?.Name }.Where(x => !string.IsNullOrEmpty(x)));
+                if (line.Length > 0)
+                    t.Root.Add(new TextLabel { Position = new Position(0, s.ImageH + 12 + TitleH), Size = new Size(s.TileW, CaptionH), PointSize = Theme.SizeInfo, TextColor = Theme.Grey, Ellipsis = true, Text = line });
+                return;
+            }
             // Sous les affiches (charte, comme Favoris) : titre 18 pt, année 15 pt grise dessous,
             // selon le réglage du compte (module 13c) ; nom centré sous une photo.
             if (round || Prefs.PosterTitle)
@@ -1012,6 +1027,16 @@ namespace NativeAIO.Screens
         {
             if (t.Dead || Closed || path == null) return;
             Entry s = t.Sec;
+            if (s.Kind == Kind.Channels)
+            {
+                // Logo tenu dans la carte sans être déformé, centré (« object-contain » du web).
+                ImageView l = ChannelList.Fit(path, s.TileW - 64, s.ImageH - 48, false);
+                if (l == null) return;
+                l.Position = new Position((s.TileW - l.Size.Width) / 2, (s.ImageH - l.Size.Height) / 2);
+                t.Frame.Add(l);
+                Fade(l);
+                return;
+            }
             if (s.Kind == Kind.People)
             {
                 ImageView c = Pictures.Circle(path, s.ImageH);
@@ -1056,7 +1081,7 @@ namespace NativeAIO.Screens
         {
             row = null;
             if (focus != null && focus.Kind == Kind.Posters && focus.Col < focus.Tiles.Count) { row = focus; return focus.Tiles[focus.Col].Item; }
-            if (focus != null && focus.Kind == Kind.People) return featured;
+            if (focus != null && (focus.Kind == Kind.People || focus.Kind == Kind.Channels)) return featured;
             foreach (Entry s in Sections()) if (s.Kind == Kind.Posters && s.Tiles.Count > 0) { row = s; return s.Tiles[0].Item; }
             return null;
         }
@@ -1165,6 +1190,9 @@ namespace NativeAIO.Screens
                 foreach (View o in lands.ToArray()) Retire(o);
                 return;
             }
+            // Le cadre arrondi ne coupe pas ses enfants sur la TV : l'image s'arrondit elle-même
+            // (coins droits signalés par l'auteur, 2026-12-10).
+            img?.Rounded(Theme.RadiusLarge);
             v.Opacity = 0;
             ficheFrame.Add(v);
             v.LowerToBottom();
@@ -1397,6 +1425,14 @@ namespace NativeAIO.Screens
                 AddHistory(c.Term);
                 focus = null;
                 Search(c.Term);
+                return;
+            }
+            if (s.Kind == Kind.Channels)
+            {
+                Item ch = s.Tiles[s.Col].Item;
+                AddHistory(query);
+                Probe.Log("live", "recherche : " + ch.Name);
+                Nav.Push(new LiveScreen(LiveTv.AsChannel(ch)));
                 return;
             }
             if (s.Kind == Kind.People)

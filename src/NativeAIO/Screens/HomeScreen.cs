@@ -12,7 +12,14 @@
 //   remplace la barre du haut (Actualiser, Changer d'utilisateur et Se déconnecter sont
 //   passés dans les Paramètres) ;
 // - au retour sur l'accueil, « Reprendre » et « À venir » sont redemandés sans bloquer,
-//   et refaits seulement s'ils ont changé (demande de l'auteur, module 13).
+//   et refaits seulement s'ils ont changé (demande de l'auteur, module 13) ;
+// - rangée « TV en direct » (TV en direct, étape 2 ; LiveRow du web) : les chaînes favorites puis
+//   récentes, 20 au plus, entre « À suivre » et « À venir », seulement avec le réglage « Sur
+//   l'accueil et dans la navigation » ; cartes en largeur au logo de la chaîne, centré sur un fond
+//   uni (« object-contain » du web) ; OK ouvre la chaîne en plein écran (pas de menu de carte).
+//   Aperçu (demande de l'auteur, 2026-12-10) : arrêté 0,5 s sur la carte ouverte d'une chaîne, elle
+//   se lit dans la carte comme une bande-annonce (Ui/LiveVideo.cs, vidéo sous la fenêtre), avec le
+//   son, le logo effacé ; une seule chaîne ouverte à la fois. Pas avec la bannière qui suit la carte.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -35,6 +42,7 @@ namespace NativeAIO.Screens
         const int PW = 288, PH = 432, WW = 528, WH = 297, OW = 883, OH = 497, Bottom = 464;
         const int BuildAround = 3, Near = 2, PageSize = 20, MoreBefore = 6, Parallel = 3, LogoW = 360, LogoH = 130;
         const int DetailsW = OW, OverviewLines = 5, Skeletons = 6;
+        const int LiveLogoW = 480, LiveLogoH = 240; // grand logo d'une chaîne sur la carte ouverte
         // Textes sous la carte ouverte : 22 et 20 pt, exception à la charte (choix de l'auteur,
         // lisibilité de loin). Titre écrit à la place d'un logo absent : 48 pt (charte).
         const float MetaSize = 22, OverviewSize = 20;
@@ -57,6 +65,7 @@ namespace NativeAIO.Screens
             public Item View; // null pour « Reprendre », « À suivre » et « À venir »
             public bool Upcoming; // « À venir » (module 11)
             public bool NextUp;   // « À suivre », quand il n'est pas réuni à « Reprendre » (module 13c)
+            public bool Live;     // « TV en direct » (chaînes)
             public readonly List<Item> Items = new List<Item>();
             public int Total;
             public bool Fetched, Fetching, Failed;
@@ -115,8 +124,10 @@ namespace NativeAIO.Screens
         // 1 s sur la carte, démarrée après 2,5 s. Pendant qu'elle se voit, la fenêtre est
         // transparente et le fond de l'écran est fait de quatre bandes autour de la carte
         // ouverte (Left, TrackY, OW, OH) : la vidéo passe sous la fenêtre.
-        const int TrailerLoadMs = 1000, TrailerPlayMs = 2500, TrailerFadeMs = 500;
+        const int TrailerLoadMs = 1000, TrailerPlayMs = 2500, TrailerFadeMs = 500, LiveRestMs = 500;
         CardTrailer trailer;
+        LiveVideo liveVideo; // aperçu d'une chaîne de la rangée « TV en direct », créé au premier besoin
+        Timer liveStart;
         Card trailerCard; // carte dont la bande-annonce se voit
         Timer trailerLoad, trailerPlay;
         Animation trailerFade;
@@ -143,6 +154,7 @@ namespace NativeAIO.Screens
         bool onHero; // la bannière a le focus (ou l'aurait, hors barre latérale)
         string heroSeen; // réglage « Bannière à la une » au chargement
         bool blurSeen;   // réglage « Flouter les épisodes pas encore commencés » au chargement
+        string liveSeen; // réglage « TV en direct » au chargement
         bool follow; // la bannière suit la carte regardée (dans le coin ou non)
         Card lit; // carte regardée quand la bannière la suit (fermée, contour, grossie)
         Card Focused => follow ? lit : opened; // carte dont la bande-annonce peut se voir
@@ -228,6 +240,17 @@ namespace NativeAIO.Screens
             foreach (var kv in built) SetRowTitle(kv.Value, rows[kv.Key]);
             foreach (var kv in built) if (kv.Value.Message != null) kv.Value.Message.Text = RowMessage(rows[kv.Key]);
             if (opened != null) meta.Text = MetaOf(opened);
+            // Pastilles de date des cartes « À venir » : refaites dans la nouvelle langue.
+            foreach (RowView rv in built.Values)
+                foreach (Card c in rv.Cards)
+                {
+                    if (c.Badge == null) continue;
+                    c.Badge.Unparent();
+                    while (c.Badge.ChildCount > 0) { View k = c.Badge.GetChildAt(0); c.Badge.Remove(k); k.Dispose(); }
+                    c.Badge.Dispose();
+                    c.Badge = null;
+                    MakeBadge(c);
+                }
             hero?.RefreshTexts();
             Note();
         }
@@ -295,11 +318,13 @@ namespace NativeAIO.Screens
         {
             int g = ++gen;
             Probe.Boot("accueil : chargement demandé");
+            _ = Library.Features(); // demandées d'avance : « Abandonner la série » du menu (Library.CanDrop)
             SetStatus(() => Lang.T("home.loading"));
             clock.Restart();
             merged = Prefs.MergeNextUp;
             heroSeen = Prefs.Hero;
             blurSeen = Prefs.BlurSpoilers;
+            liveSeen = Prefs.LiveTv;
             follow = heroSeen == "follow" || heroSeen == "corner";
             // Demandes déjà lancées par l'écran de démarrage (Prepare), si elles valent encore.
             Early pre = TakeEarly(merged);
@@ -307,7 +332,8 @@ namespace NativeAIO.Screens
             Task<List<Item>> views = pre?.Views ?? Library.Views();
             Task<(List<Item> Continue, List<Item> NextUp)> cont = pre?.Rows ?? Library.HomeRows(merged);
             Task<List<Item>> next = pre?.Upcoming ?? Library.Upcoming();
-            List<Item> v, c = null, n = null, up = null;
+            Task<List<Item>> liveRow = pre?.Live ?? LiveTv.HomeRow();
+            List<Item> v, c = null, n = null, up = null, live = null;
             try
             {
                 v = await views;
@@ -339,6 +365,10 @@ namespace NativeAIO.Screens
             // « À venir » non plus (rangée absente si vide ou en panne).
             try { up = await next; tUpcoming = Seconds(); nUpcoming = up.Count; }
             catch (Exception) { tUpcoming = "×"; }
+            // « TV en direct » non plus.
+            long lt0 = clock.ElapsedMilliseconds;
+            try { live = await liveRow; } catch (Exception e) { Probe.Log("live", "rangée de l'accueil : " + e.Message); }
+            if (live != null && live.Count > 0) Probe.Log("live", $"rangée de l'accueil : {live.Count} chaînes, attendue {clock.ElapsedMilliseconds - lt0} ms de plus");
             Probe.Boot("accueil : Reprendre et À venir reçus");
             if (Closed || g != gen) return;
             Note();
@@ -353,6 +383,13 @@ namespace NativeAIO.Screens
             {
                 var row = new Row { Fetched = true, Total = n.Count, NextUp = true };
                 row.Items.AddRange(n);
+                rows.Add(row);
+            }
+            // Puis « TV en direct », comme la version web.
+            if (live != null && live.Count > 0)
+            {
+                var row = new Row { Fetched = true, Total = live.Count, Live = true };
+                row.Items.AddRange(live);
                 rows.Add(row);
             }
             // Juste après « Reprendre » et « À suivre », comme la version web.
@@ -434,7 +471,7 @@ namespace NativeAIO.Screens
             public string User, Hero;
             public bool Merged;
             public int Started;
-            public Task<List<Item>> Views, Upcoming;
+            public Task<List<Item>> Views, Upcoming, Live;
             public Task<(List<Item> Continue, List<Item> NextUp)> Rows;
             public Task<Dictionary<string, Task<ItemsResult>>> Heads;
         }
@@ -456,6 +493,7 @@ namespace NativeAIO.Screens
             e.Views = Library.Views();
             e.Rows = Library.HomeRows(e.Merged);
             e.Upcoming = Library.Upcoming();
+            e.Live = LiveTv.HomeRow();
             e.Heads = EarlyHeads(e.Views, e.Hero);
             early = e;
             Probe.Boot("accueil : préparation lancée");
@@ -516,6 +554,8 @@ namespace NativeAIO.Screens
                 Shown = (it, ready) => { if (onHero && !Closed && Nav?.Top == this) ArtLayer.ShowWith(it, ready); else ready(null); },
                 PlayIt = it => Nav.Push(new VersionsScreen(it, it.UserData?.Played == true ? 0 : it.UserData?.PlaybackPositionTicks ?? 0, null)),
                 OpenIt = it => Nav.Push(ItemScreen.For(it)),
+                Rested = it => HeroRested(it),
+                Changing = () => { if (heroTrailer != null) StopTrailer(); },
             };
             heroSlot.Add(hero.Root);
             FocusHero();
@@ -659,6 +699,7 @@ namespace NativeAIO.Screens
         {
             if (r.Upcoming) return (Lang.T("home.upcoming"), null);
             if (r.NextUp) return (Lang.T("home.next_up"), null);
+            if (r.Live) return (Lang.T("home.live"), null);
             if (r.View == null) return (Lang.T("home.continue"), null);
             string kind = null;
             switch (r.View.CollectionType)
@@ -685,7 +726,7 @@ namespace NativeAIO.Screens
             }
             rv.Sub.Text = sub;
             float w = rv.Title.NaturalSize2D.Width;
-            if (w <= 0) w = title.Length * 20;
+            if (w <= 0) w = Lang.Len(title) * 20;
             rv.Sub.PositionX = Left + w + 16;
             rv.Sub.Show();
         }
@@ -803,6 +844,22 @@ namespace NativeAIO.Screens
             // Images demandées au chargeur, chacune avec sa priorité (relue à chaque
             // téléchargement libéré). Dans « Reprendre », la carte fermée et la carte
             // ouverte montrent la même image en largeur : un seul fichier.
+            if (row.Live)
+            {
+                // Chaîne : son logo seulement (carte fermée, et grand logo de la carte ouverte).
+                string logo = Library.Image(it.Id, "Primary", it.ImageTags?.Primary, LiveLogoW);
+                card.LandCandidates = new List<string>();
+                card.LandUrl = null;
+                card.TitleInImage = false;
+                card.LogoUrl = follow ? null : logo;
+                card.ClosedUrl = logo;
+                if (card.ClosedUrl == null) card.ClosedReady = true;
+                card.LandFailed = true;
+                if (card.LogoUrl == null) card.LogoFailed = true;
+                toRequest.Add(card);
+                EnsureBuilder();
+                return;
+            }
             card.LandCandidates = Library.LandscapeCandidates(it, OW);
             card.LandUrl = card.LandCandidates.Count > 0 ? card.LandCandidates[0] : null;
             card.TitleInImage = it.Type != "Episode" && it.ImageTags?.Thumb != null;
@@ -875,7 +932,7 @@ namespace NativeAIO.Screens
                 Text = Library.DayDate(day.Value),
             };
             float tw = label.NaturalSize2D.Width;
-            if (tw <= 0) tw = label.Text.Length * 9;
+            if (tw <= 0) tw = Lang.Len(label.Text) * 9;
             label.Size = new Size((int)tw + 2, 32);
             // Fond sombre et non blanc à 16 % (charte) : lisible sur une image claire.
             card.Badge = new View
@@ -891,6 +948,15 @@ namespace NativeAIO.Screens
         // Ligne d'informations de la carte ouverte ; « À venir » : date et délai devant.
         string MetaOf(Card card)
         {
+            if (rows[card.Row].Live)
+            {
+                // Chaîne : numéro, nom (le logo ne le dit pas toujours) et programme en cours s'il est connu.
+                var parts = new List<string>();
+                if (!string.IsNullOrEmpty(card.Item.ChannelNumber)) parts.Add(card.Item.ChannelNumber);
+                if (!string.IsNullOrEmpty(card.Item.Name)) parts.Add(card.Item.Name);
+                if (!string.IsNullOrEmpty(card.Item.CurrentProgram?.Name)) parts.Add(card.Item.CurrentProgram.Name);
+                return string.Join("  ·  ", parts);
+            }
             string m = Library.Meta(card.Item);
             if (!rows[card.Row].Upcoming) return m;
             DateTime? day = Library.AirDay(card.Item.PremiereDate);
@@ -956,6 +1022,7 @@ namespace NativeAIO.Screens
             if (card.Dead) return;
             if (path == null) { card.ClosedReady = true; return; }
             Row row = rows[card.Row];
+            if (row.Live) { OnChannelLogo(card, row, path); return; }
             // Flou des épisodes pas commencés : la carte fermée d'une rangée en largeur montre
             // l'image propre à l'épisode (1re image essayée) ; elle prend sa copie floue. La
             // carte ouverte, celle qui a le focus, la montre nette (comme le web). Échec : rien.
@@ -980,6 +1047,25 @@ namespace NativeAIO.Screens
             };
             card.Frame.Add(card.Closed);
             card.Closed.LowerToBottom();
+            if (card == opened) card.Closed.Hide();
+        }
+
+        // Carte fermée d'une chaîne : logo tenu dans la carte sans être déformé, centré, marges
+        // d'un huitième de la largeur et d'un sixième de la hauteur (p-6 du web, à l'échelle) ; jamais
+        // agrandi au-delà de sa taille (comme le web : flou sinon, vu sur la TV le 2026-12-10).
+        void OnChannelLogo(Card card, Row row, string path)
+        {
+            card.Closed = ChannelList.Fit(path, row.CW - row.CW / 4, row.CH - row.CH / 3, false);
+            if (card.Closed == null) { card.ClosedReady = true; return; }
+            card.Closed.Position = new Position((row.CW - card.Closed.Size.Width) / 2, (row.CH - card.Closed.Size.Height) / 2);
+            card.ClosedAt = Now;
+            card.Closed.ResourceReady += (s, e) =>
+            {
+                if (card.ClosedReady) return;
+                card.ClosedReady = true;
+                posterShow.Add(Now - card.ClosedAt);
+            };
+            card.Frame.Add(card.Closed);
             if (card == opened) card.Closed.Hide();
         }
 
@@ -1087,11 +1173,14 @@ namespace NativeAIO.Screens
             int nw, nh;
             Pictures.ImageSize(card.LogoPath, out nw, out nh);
             if (nw <= 0 || nh <= 0) { LogoFail(card, "logo " + System.IO.Path.GetExtension(card.LogoPath) + " ?"); return; }
-            float k = Math.Min(1f, Math.Min((float)LogoW / nw, (float)LogoH / nh));
+            bool live = rows[card.Row].Live;
+            int bw = live ? LiveLogoW : LogoW, bh = live ? LiveLogoH : LogoH;
+            float k = Math.Min(1f, Math.Min((float)bw / nw, (float)bh / nh));
             int w = Math.Max(1, (int)(nw * k)), h = Math.Max(1, (int)(nh * k));
             card.Logo = Decoded(card.LogoPath, w, h, "logo ");
             if (card.Logo == null) { LogoFail(card, null); return; }
-            card.Logo.Position = new Position(24, OH - 24 - h);
+            // Chaîne : grand logo au centre de la carte ouverte ; titre : en bas à gauche.
+            card.Logo.Position = live ? new Position((OW - w) / 2, (OH - h) / 2) : new Position(24, OH - 24 - h);
             card.Logo.ResourceReady += (s, e) => Guard("Logo", () =>
             {
                 if (card.LogoReady || card.LogoFailed) return;
@@ -1401,7 +1490,7 @@ namespace NativeAIO.Screens
             detailsTimer = new Timer(300);
             detailsTimer.Tick += (s, e) => { Guard("DetailsStart", () => ShowDetails(card)); return false; };
             detailsTimer.Start();
-            if (!side) ScheduleTrailer(card);
+            if (!side) ScheduleTrailer(card); // chaîne : son aperçu (ScheduleLive)
 
             // Cartes voisines : leur image en largeur et leur logo, déjà téléchargés ou en
             // cours, sont confiés à la TV pour être prêts à l'ouverture.
@@ -1495,6 +1584,7 @@ namespace NativeAIO.Screens
         async void ShowDetails(Card card)
         {
             Item it = card.Item;
+            if (rows[card.Row].Live) return; // chaîne : ni genres ni résumé
             // Toujours demandée : les liens des bandes-annonces viennent avec elle.
             Task<Item> asked = DetailsOf(it);
             if (it.Overview == null || it.Genres == null)
@@ -1549,6 +1639,7 @@ namespace NativeAIO.Screens
         void ScheduleTrailer(Card card)
         {
             StopTrailer();
+            if (card.Row >= 0 && card.Row < rows.Count && rows[card.Row].Live) { ScheduleLive(card); return; }
             trailerLoad = new Timer(TrailerLoadMs);
             trailerLoad.Tick += (s, e) => { Guard("TrailerLoad", () => LoadTrailer(card)); return false; };
             trailerLoad.Start();
@@ -1559,6 +1650,28 @@ namespace NativeAIO.Screens
                 return false;
             };
             trailerPlay.Start();
+        }
+
+        // Chaîne : lue dans la carte ouverte après 0,5 s d'arrêt (comme la liste de l'écran des
+        // chaînes) ; la suite (logo effacé, contour, fond transparent) est celle d'une bande-annonce.
+        void ScheduleLive(Card card)
+        {
+            if (follow) return; // la vidéo devrait passer dans la bannière : pas fait
+            liveStart = new Timer(LiveRestMs);
+            liveStart.Tick += (s, e) =>
+            {
+                liveStart = null;
+                Guard("LiveStart", () =>
+                {
+                    if (Closed || side || card != Focused || card.Dead || Nav?.Top != this) return;
+                    if (liveVideo == null) liveVideo = new LiveVideo(Guard) { Shown = TrailerShown, Failed = why => TrailerGone(false) };
+                    trailerCard = card;
+                    Probe.Log("live", "accueil, aperçu : " + card.Item.Name);
+                    liveVideo.Play(LiveTv.AsChannel(card.Item), new Tizen.Multimedia.Rectangle(Left, TrackY, OW, OH));
+                });
+                return false;
+            };
+            liveStart.Start();
         }
 
         async void LoadTrailer(Card card)
@@ -1584,9 +1697,51 @@ namespace NativeAIO.Screens
             });
         }
 
+        // ---- Bande-annonce de la bannière qui défile (titre choisi, Hero.Rested) ----
+        // Même rendu que la bannière qui suit la carte : boîte 2,39:1 en haut à droite, image
+        // fixe effacée, bords fondus dans l'arrière-plan.
+        Item heroTrailer; // titre de la bannière dont la bande-annonce est chargée ou se voit
+
+        async void HeroRested(Item it)
+        {
+            if (follow || !onHero || side || Closed || Nav?.Top != this || hero == null) return;
+            StopTrailer();
+            Item d = null;
+            bool episode = it.Type == "Episode" && it.SeriesId != null;
+            try { d = await (episode ? DetailsOf(it.SeriesId) : DetailsOf(it)); }
+            catch (Exception) { }
+            if (Closed || !onHero || side || Nav?.Top != this || hero?.Current?.Id != it.Id) return;
+            var urls = new List<string>();
+            if (d?.RemoteTrailers != null)
+                foreach (MediaUrl m in d.RemoteTrailers)
+                    if (!string.IsNullOrEmpty(m?.Url)) urls.Add(m.Url);
+            if (urls.Count == 0) { trailerNone++; Probe.Log("hero", "pas de bande-annonce pour « " + it.Name + " »"); hero.Played(it); return; }
+            Guard("HeroTrailer", () =>
+            {
+                heroTrailer = it;
+                Rectangle r = hero.VideoRect;
+                trailer.Load(urls, r.X, r.Y, r.Width, r.Height);
+                trailer.Play();
+                Probe.Log("hero", "bande-annonce de la bannière : " + it.Name);
+            });
+        }
+
         // La vidéo avance : l'image de la carte s'efface en fondu, la vidéo se voit dessous.
         void TrailerShown()
         {
+            if (heroTrailer != null)
+            {
+                Item h = heroTrailer;
+                hero.WhenVideoReady(() =>
+                {
+                    if (heroTrailer != h || !onHero) return;
+                    Window.Instance.BackgroundColor = Color.Transparent;
+                    hero.Video(true);
+                    if (ArtLayer.Visible) ArtLayer.Hole(new Rectangle(0, 0, 1920, 1080));
+                    trailerVisible = true;
+                });
+                return;
+            }
             Card card = trailerCard;
             if (card == null || card != Focused || card.Dead) { StopTrailer(); return; }
             if (follow && hero != null)
@@ -1616,15 +1771,24 @@ namespace NativeAIO.Screens
             card.Frame.BackgroundColor = Color.Transparent;
             card.LandBack.Hide();
             trailerFade?.Stop();
-            if (card.Land == null) return;
+            // Chaîne : son logo s'efface ; titre : son image en largeur.
+            View cover = rows[card.Row].Live ? card.Logo : card.Land;
+            if (cover == null) return;
             trailerFade = new Animation(TrailerFadeMs);
-            trailerFade.AnimateTo(card.Land, "Opacity", 0f);
+            trailerFade.AnimateTo(cover, "Opacity", 0f);
             trailerFade.Play();
         }
 
         // Fin de la bande-annonce : l'image revient en fondu, puis le fond redevient opaque.
         void TrailerGone(bool ended)
         {
+            if (heroTrailer != null)
+            {
+                Item h = heroTrailer;
+                hero.Played(h); // fin ou erreur : pas de nouvel essai sur ce titre
+                hero.Video(false, () => { if (heroTrailer == h) RestoreTrailer(); });
+                return;
+            }
             Card card = trailerCard;
             if (card == null) return;
             if (follow && hero != null)
@@ -1648,7 +1812,10 @@ namespace NativeAIO.Screens
             trailerLoad?.Stop();
             trailerPlay?.Stop();
             trailerLoad = trailerPlay = null;
+            liveStart?.Stop();
+            liveStart = null;
             trailer?.Stop();
+            if (liveVideo?.Active == true) liveVideo.Stop();
             RestoreTrailer();
         }
 
@@ -1677,6 +1844,17 @@ namespace NativeAIO.Screens
         {
             trailerFade?.Stop();
             trailerFade = null;
+            if (heroTrailer != null)
+            {
+                heroTrailer = null;
+                trailerVisible = false;
+                hero?.Video(false, now: true);
+                hero?.Hold(false);
+                foreach (View h in hole) h.Hide();
+                ArtLayer.Hole(null);
+                Window.Instance.BackgroundColor = App.Background;
+                return;
+            }
             Card card = trailerCard;
             trailerCard = null;
             if (card == null) return;
@@ -1685,6 +1863,7 @@ namespace NativeAIO.Screens
             else
             {
                 if (card.Land != null) card.Land.Opacity = 1;
+                if (card.Logo != null) card.Logo.Opacity = 1;
                 card.Frame.BackgroundColor = Theme.Placeholder;
                 ShowRing(card);
                 card.LandBack?.Show();
@@ -1744,7 +1923,7 @@ namespace NativeAIO.Screens
 
         CardMenu cardMenu;
 
-        bool IsResume(int r) => rows[r].View == null && !rows[r].Upcoming && !rows[r].NextUp;
+        bool IsResume(int r) => rows[r].View == null && !rows[r].Upcoming && !rows[r].NextUp && !rows[r].Live;
 
         static long ResumeTicks(Item it) => CardMenu.ResumeTicks(it);
 
@@ -1767,6 +1946,9 @@ namespace NativeAIO.Screens
         void Press(int r, Item it)
         {
             Action shortPress;
+            // Chaîne : ouverte en plein écran tout de suite, sans menu de carte (ses lignes sont
+            // faites pour des titres).
+            if (rows[r].Live) { Probe.Log("live", "accueil : " + it.Name); Nav.Push(new LiveScreen(LiveTv.AsChannel(it))); return; }
             if (IsResume(r)) shortPress = () => Resume(it);
             else if (rows[r].NextUp) shortPress = () => NextUp(it);
             else shortPress = () => Nav.Push(ItemScreen.For(it));
@@ -1877,31 +2059,36 @@ namespace NativeAIO.Screens
         async void Refresh()
         {
             if (refreshing) return;
-            if (Prefs.MergeNextUp != merged || Prefs.Hero != heroSeen || Prefs.BlurSpoilers != blurSeen) { Guard("Refresh", Reload); return; }
+            if (Prefs.MergeNextUp != merged || Prefs.Hero != heroSeen || Prefs.BlurSpoilers != blurSeen || Prefs.LiveTv != liveSeen) { Guard("Refresh", Reload); return; }
             refreshing = true;
             int g = gen;
-            List<Item> c, n, up;
-            Task<List<Item>> next = null;
+            List<Item> c, n, up, live;
+            Task<List<Item>> next = null, liveRow = null;
             try
             {
                 Task<(List<Item> Continue, List<Item> NextUp)> cont = Library.HomeRows(merged);
                 next = Library.Upcoming();
+                liveRow = LiveTv.HomeRow();
                 (c, n) = await cont;
             }
             catch (Exception) { if (g == gen) refreshing = false; return; }
             try { up = await next; } catch (Exception) { up = null; } // en panne : on garde l'affiché
+            try { live = await liveRow; } catch (Exception) { live = null; }
             if (Closed || g != gen) return;
             refreshing = false;
             Guard("Refresh", () =>
             {
-                int ci = rows.FindIndex(x => x.View == null && !x.Upcoming && !x.NextUp);
+                int ci = rows.FindIndex(x => x.View == null && !x.Upcoming && !x.NextUp && !x.Live);
                 int ni = rows.FindIndex(x => x.NextUp);
                 int ui = rows.FindIndex(x => x.Upcoming);
+                int li = rows.FindIndex(x => x.Live);
                 bool hasC = c != null && c.Count > 0;
                 bool hasN = n != null && n.Count > 0;
                 bool hasU = up != null && up.Count > 0;
-                if ((ci >= 0) != hasC || (ni >= 0) != hasN || (up != null && (ui >= 0) != hasU)) { Reload(); return; }
+                bool hasL = live != null && live.Count > 0;
+                if ((ci >= 0) != hasC || (ni >= 0) != hasN || (up != null && (ui >= 0) != hasU) || (live != null && (li >= 0) != hasL)) { Reload(); return; }
                 bool changed = false;
+                if (li >= 0 && live != null && !Same(rows[li].Items, live)) { Replace(li, live); changed = true; }
                 if (ci >= 0 && !Same(rows[ci].Items, c)) { Replace(ci, c); changed = true; }
                 if (ni >= 0 && !Same(rows[ni].Items, n)) { Replace(ni, n); changed = true; }
                 if (ui >= 0 && up != null && !Same(rows[ui].Items, up)) { Replace(ui, up); changed = true; }
@@ -1921,6 +2108,7 @@ namespace NativeAIO.Screens
                 if (a[i].Id != b[i].Id || a[i].PremiereDate != b[i].PremiereDate) return false;
                 if ((a[i].UserData?.Played ?? false) != (b[i].UserData?.Played ?? false)) return false;
                 if ((a[i].UserData?.PlaybackPositionTicks ?? 0) != (b[i].UserData?.PlaybackPositionTicks ?? 0)) return false;
+                if ((a[i].UserData?.IsFavorite ?? false) != (b[i].UserData?.IsFavorite ?? false)) return false;
             }
             return true;
         }

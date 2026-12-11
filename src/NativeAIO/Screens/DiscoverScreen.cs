@@ -558,7 +558,7 @@ namespace NativeAIO.Screens
         {
             var label = new TextLabel { PointSize = Theme.SizeBody, Text = text };
             float tw = label.NaturalSize2D.Width;
-            if (tw <= 0) tw = text.Length * 12;
+            if (tw <= 0) tw = Lang.Len(text) * 12;
             int w = Math.Max(PillMinW, (int)tw + 44);
             Add(k, value, label, x, y + PillPad, w, PillH, row);
             return x + w + 4;

@@ -104,7 +104,7 @@ namespace NativeAIO.Screens
             if (extra != null)
             {
                 extraLabel.Text = ExtraText;
-                int w = 48 + 22 + ExtraText.Length * 13;
+                int w = 48 + 22 + Lang.Len(ExtraText) * 13;
                 extra.SizeWidth = w;
                 extraLabel.SizeWidth = w - 48;
                 extra.PositionX = X + pills.Width + 16;
@@ -145,7 +145,7 @@ namespace NativeAIO.Screens
         {
             count.Text = grid.Total > 0 ? grid.Total.ToString() : "";
             float w = title.NaturalSize2D.Width;
-            count.PositionX = X + (w > 0 ? w : TitleText.Length * TitleSize * 0.7f) + 12;
+            count.PositionX = X + (w > 0 ? w : Lang.Len(TitleText) * TitleSize * 0.7f) + 12;
             // Premier lot arrivé sans qu'aucune touche ait été appuyée : focus sur la première affiche.
             if (!touched && !inGrid && !inSidebar && grid.Count > 0) { inGrid = true; Paint(); }
             // Liste vidée au retour (dernier favori retiré) : le focus remonte aux pastilles.

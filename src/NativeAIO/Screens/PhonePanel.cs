@@ -3,11 +3,15 @@
 // serveur » puis « Se connecter », avec la connexion rapide si le serveur la propose (demande de
 // l'auteur, 2026-11-22). La TV fait elle-même la recherche du serveur et la connexion,
 // avec le code des écrans à la télécommande ; elle montre où en est le téléphone.
-// Le serveur local s'arrête une fois connecté, en quittant l'écran ou après 10 min sans demande
-// (« Nouveau code » en rouvre un, avec un autre code secret).
-// Connexion en cours (identifiants reçus ou connexion rapide approuvée) : la carte laisse la place
-// à l'écran de chargement du démarrage (demande de l'auteur, 2026-11-22), jusqu'à l'écran suivant ;
-// en cas d'échec, la carte revient avec l'erreur.
+// Depuis le 2026-12-11 (demande de l'auteur) : carte posée à droite de « Ajouter un serveur » et de
+// « Se connecter » (AuthPage.Pair), plus d'écran à part ni de bouton « Utiliser un téléphone ».
+// Connexion rapide demandée par le téléphone : le code s'affiche en grand à la place du QR code.
+// Le serveur local tourne tant que l'écran est visible ; il s'arrête une fois connecté, quand
+// l'écran est caché ou fermé, ou après 10 min sans demande (« Nouveau code », atteint par Droite,
+// en rouvre un, avec un autre code secret).
+// Connexion en cours (identifiants reçus ou connexion rapide approuvée) : les cartes laissent la
+// place à l'écran de chargement du démarrage (demande de l'auteur, 2026-11-22), jusqu'à l'écran
+// suivant ; en cas d'échec, les cartes reviennent avec l'erreur.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -22,42 +26,70 @@ using Size = Tizen.NUI.Size;
 
 namespace NativeAIO.Screens
 {
-    class PhoneScreen : Screen
+    class PhonePanel
     {
-        const int QrMax = 300, LifeMs = 10 * 60 * 1000, QuickMs = 3000, MinPasses = 2;
+        const int QrMax = 300, CodeH = 150, LifeMs = 10 * 60 * 1000, QuickMs = 3000, MinPasses = 2;
+        const float CodeSize = 96; // code de connexion rapide, deux fois l'écran Connexion rapide
 
-        AuthPage page;
-        View qrBox;
-        AuthPage.Item address, status, error, retry, links;
-        Timer life; // gardé dans un champ, sinon le ramasse-miettes l'arrête
+        readonly Screen host;
+        readonly AuthPage left, page;
+        readonly View qrBox;
+        readonly TextLabel codeText;
+        readonly AuthPage.Item title, help, qrItem, codeItem, hint, address, status, error, retry;
+        readonly Timer life; // gardés dans des champs, sinon le ramasse-miettes les arrête
+        readonly Timer quickPoll;
         PhoneLink link;
         string goodPage, badPage;
         Server.Found found;
         string quickSecret, quickError; // connexion rapide demandée par le téléphone
-        Timer quickPoll;
-        bool quickDone, loading, leaving;
-        View splash;
-        Streak streak;
+        bool quickDone, loading, leaving, busy, hidden = true, onRight;
+        int gen; // change à chaque démarrage ou arrêt : une suite arrivée après est ignorée
+        readonly View splash;
+        readonly Streak streak;
         Animation fade; // gardée dans un champ
         readonly Stopwatch clock = new Stopwatch();
-        bool starting, busy, shown;
 
-        protected override View Build()
+        public AuthPage Page => page;
+
+        bool Gone => host.Closed || hidden;
+
+        // Carte posée à droite de left, dans root (le fond de l'écran hôte).
+        public PhonePanel(Screen host, View root, AuthPage left)
         {
-            View root = AuthPage.Backdrop();
+            this.host = host;
+            this.left = left;
             page = new AuthPage();
-            page.AddTitle(() => Lang.T("phone.title"));
-            page.AddHelp(() => Lang.T("phone.help"));
+            title = page.AddTitle(() => Lang.T("phone.title"));
+            help = page.AddHelp(() => Lang.T("phone.help"));
             qrBox = new View { Size = new Size(AuthPage.Inner, QrMax) };
-            page.AddCustom(qrBox, AuthPage.Inner, QrMax);
+            qrItem = page.AddCustom(qrBox, AuthPage.Inner, QrMax);
+
+            SubtitleLook.AddFonts();
+            codeText = new TextLabel
+            {
+                Size = new Size(AuthPage.Inner, CodeH),
+                PointSize = CodeSize,
+                FontFamily = "Cousine",
+                TextColor = Color.White,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            codeItem = page.AddCustom(codeText, AuthPage.Inner, CodeH);
+            page.Show(codeItem, false);
+            hint = page.AddHelp(() => Lang.T("quick.hint"));
+            hint.GapBefore = 0; // le code a déjà de la marge dans sa hauteur
+            page.Show(hint, false);
+
             address = page.AddHelp(() => link == null ? "" : Lang.T("phone.address", link.Url));
             address.GapBefore = -1;
+            page.Show(address, false);
             status = page.AddStatus();
             error = page.AddStatus();
             retry = page.AddButton(() => Lang.T("quick.new_code"), Start);
             page.Show(retry, false);
-            links = page.AddLinks((() => Lang.T("auth.back"), () => Nav.Back()));
-            page.Focus(links);
+            AuthPage.Pair(left, page);
+            left.Beyond = key => key == "Right" && GoRight();
+            page.Beyond = key => { if (key == "Left") GoLeft(); return key == "Left"; };
             root.Add(page.View);
             splash = StartScreen.Splash(out streak);
             splash.Hide();
@@ -67,44 +99,89 @@ namespace NativeAIO.Screens
             life.Tick += (s, e) => { Expire(); return false; };
             quickPoll = new Timer(QuickMs);
             quickPoll.Tick += (s, e) => { CheckQuick(); return false; };
-            return root;
         }
 
-        public override void ApplyTexts() => page.ApplyTexts();
+        public void ApplyTexts() => page.ApplyTexts();
 
-        public override void OnShow()
+        // Écran hôte visible : serveur local et QR code (à chaque retour sur l'écran).
+        public void Show()
         {
-            if (shown) return;
-            shown = true;
-            page.Appear();
+            if (!hidden) return;
+            hidden = false;
             Start();
         }
 
-        // Pendant la connexion, les touches sont ignorées (Retour compris).
-        public override bool OnKey(string key) => loading || page.OnKey(key);
-        public override bool OnBack() => loading;
-
-        public override void OnClose()
+        // Écran hôte caché (autre écran par-dessus) ou fermé : le serveur local s'arrête, le port
+        // est libre pour l'écran suivant.
+        public void Hide()
         {
+            if (hidden) return;
+            hidden = true;
+            gen++;
             life.Stop();
-            quickPoll.Stop();
-            streak.Stop();
+            StopQuick();
+            Mode(false);
             link?.Stop();
             link = null;
+            ClearQr();
+            page.Show(address, false);
+            if (!leaving) streak.Stop();
+        }
+
+        public void Appear() => page.Appear();
+
+        // Touches de l'écran hôte : carte de gauche ou de droite ; rien pendant la connexion.
+        public bool OnKey(string key)
+        {
+            if (loading) return true;
+            if (!onRight) return left.OnKey(key);
+            bool used = page.OnKey(key);
+            if (!page.HasFocus) GoLeft(); // « Nouveau code » disparu
+            return used;
+        }
+
+        public bool OnBack()
+        {
+            if (loading) return true;
+            if (onRight) { GoLeft(); return true; }
+            return left.OnBack();
+        }
+
+        public void Stop()
+        {
+            left.Stop();
+            page.Stop();
+        }
+
+        bool GoRight()
+        {
+            if (!retry.Shown || hidden) return false;
+            onRight = true;
+            left.Blur();
+            page.Focus(retry);
+            return true;
+        }
+
+        void GoLeft()
+        {
+            if (!onRight) return;
+            onRight = false;
+            page.Blur();
+            left.Resume();
         }
 
         async void Start()
         {
-            if (starting) return;
-            starting = true;
+            int g = ++gen;
             link?.Stop();
             link = null;
             found = null;
             StopQuick();
+            Mode(false);
             busy = false;
             ClearQr();
             page.Show(retry, false);
-            page.Focus(links);
+            page.Show(address, false);
             page.SetStatus(error, null, true);
             page.SetStatus(status, null, false);
             try
@@ -113,7 +190,7 @@ namespace NativeAIO.Screens
                 link = PhoneLink.Start(OnPhone, good => good ? goodPage : badPage);
                 string url = link.Url;
                 (string file, int side) = await Task.Run(() => QrImage.Write(url, QrMax, "phone"));
-                if (Closed) return;
+                if (Gone || g != gen) return;
                 // Fichier local à sa taille : sans DesiredWidth/Height (LECONS.md) ; arrondi au décodage.
                 qrBox.Add(new ImageView
                 {
@@ -121,30 +198,29 @@ namespace NativeAIO.Screens
                     Size = new Size(side, side),
                     Position = new Position((AuthPage.Inner - side) / 2, (QrMax - side) / 2),
                 }.Rounded(12));
-                page.Show(address, true);
+                page.Show(address, quickSecret == null);
                 page.ApplyTexts();
-                page.SetStatus(status, () => Lang.T("phone.waiting"), false);
+                if (quickSecret == null && !busy) page.SetStatus(status, () => Lang.T("phone.waiting"), false);
                 life.Start();
             }
             catch (PhoneLinkError e)
             {
-                if (Closed) return;
+                if (Gone || g != gen) return;
                 string why = e.Key == "phone.failed" ? Lang.T("phone.failed", e.Message) : Lang.T(e.Key);
                 Fail(() => why);
             }
             catch (Exception e)
             {
-                if (Closed) return;
+                if (Gone || g != gen) return;
                 Probe.Log("phone", "échec : " + e.GetType().Name + " " + e.Message);
                 Fail(() => Lang.T("phone.failed", e.GetType().Name));
             }
-            finally { starting = false; }
         }
 
         // Plus de demande du téléphone depuis 10 min : serveur arrêté, « Nouveau code » proposé.
         void Expire()
         {
-            if (Closed || link == null) return;
+            if (Gone || link == null) return;
             link.Stop();
             link = null;
             page.SetStatus(status, () => Lang.T("quick.expired"), false);
@@ -153,7 +229,9 @@ namespace NativeAIO.Screens
 
         void Fail(Func<string> why)
         {
+            gen++;
             StopQuick();
+            Mode(false);
             link?.Stop();
             link = null;
             life.Stop();
@@ -161,7 +239,6 @@ namespace NativeAIO.Screens
             page.Show(address, false);
             if (why != null) page.SetStatus(error, why, true);
             page.Show(retry, true);
-            page.Focus(retry);
         }
 
         void ClearQr()
@@ -174,11 +251,23 @@ namespace NativeAIO.Screens
             }
         }
 
+        // QR code (false) ou code de connexion rapide en grand à sa place (true).
+        void Mode(bool quick, string code = null)
+        {
+            codeText.Text = quick ? code ?? "" : "";
+            page.SetText(title, quick ? (Func<string>)(() => Lang.T("quick.title")) : () => Lang.T("phone.title"));
+            page.Show(help, !quick);
+            page.Show(qrItem, !quick);
+            page.Show(codeItem, quick);
+            page.Show(hint, quick);
+            page.Show(address, !quick && link != null && qrBox.ChildCount > 0);
+        }
+
         // Demandes du téléphone, sur le fil d'interface : « hello » (page ouverte), « server »
         // (adresse), « signin » (identifiant et mot de passe). Réponse { ok } ou { error }.
         async Task<PhoneLink.Reply> OnPhone(string step, Dictionary<string, string> form)
         {
-            if (Closed || link == null) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
+            if (Gone || link == null) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
             if ((loading || leaving) && step != "quickcheck") return Reply(PhoneLink.Json.Error(Lang.T("phone.busy")));
             life.Stop();
             life.Start();
@@ -205,17 +294,18 @@ namespace NativeAIO.Screens
             busy = true;
             found = null;
             StopQuick();
+            Mode(false);
             page.SetStatus(error, null, true);
             page.SetStatus(status, () => Lang.T("server.checking"), false);
             try
             {
                 Server.Found f = await Server.Find(input);
-                if (Closed) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
+                if (Gone) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
                 // « Connexion rapide » n'est proposée que si le serveur l'accepte (comme SignInScreen).
                 bool quick;
                 try { quick = await new Api(f.Base).Get<bool>("/QuickConnect/Enabled"); }
                 catch (Exception) { quick = false; }
-                if (Closed) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
+                if (Gone) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
                 found = f;
                 Store.Set(ServerScreen.PrefInput, input.Trim());
                 page.SetStatus(status, () => Lang.T("phone.server_found", f.Name), false);
@@ -233,13 +323,14 @@ namespace NativeAIO.Screens
             name = name.Trim();
             if (name.Length == 0) return Reply(PhoneLink.Json.Error(Lang.T("signin.missing")));
             busy = true;
+            // Le code de connexion rapide reste valable pendant l'essai (mot de passe faux : il sert encore).
             page.SetStatus(error, null, true);
             page.SetStatus(status, () => Lang.T("signin.busy"), false);
             ShowLoading();
             try
             {
                 Screen next = await SignInScreen.Login(name, password, found);
-                if (Closed) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
+                if (Gone) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
                 // Réponse envoyée au téléphone d'abord, puis l'écran suivant (qui arrête le serveur).
                 return new PhoneLink.Reply { Json = PhoneLink.Json.Ok(), After = () => Finish(next) };
             }
@@ -248,10 +339,11 @@ namespace NativeAIO.Screens
             finally { busy = false; }
         }
 
-        // Connexion rapide demandée depuis le téléphone : la TV demande un code au serveur trouvé
-        // et le renvoie au téléphone, qui l'affiche comme QuickConnectScreen. C'est la TV qui demande
-        // ensuite toutes les 3 s si le code est approuvé : la page du téléphone est mise en pause par
-        // son navigateur quand on va approuver le code dans un autre onglet ou une autre application.
+        // Connexion rapide demandée depuis le téléphone : la TV demande un code au serveur trouvé,
+        // l'affiche en grand et le renvoie au téléphone, qui l'affiche comme QuickConnectScreen.
+        // C'est la TV qui demande ensuite toutes les 3 s si le code est approuvé : la page du
+        // téléphone est mise en pause par son navigateur quand on va approuver le code dans un autre
+        // onglet ou une autre application.
         async Task<PhoneLink.Reply> OnQuick()
         {
             if (busy) return Reply(PhoneLink.Json.Error(Lang.T("phone.busy")));
@@ -262,10 +354,11 @@ namespace NativeAIO.Screens
             try
             {
                 QuickConnectResult r = await new Api(found.Base).Post<QuickConnectResult>("/QuickConnect/Initiate");
-                if (Closed) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
+                if (Gone) return Reply(PhoneLink.Json.Error(Lang.T("phone.invalid")));
                 quickSecret = r.Secret;
                 string code = r.Code;
-                page.SetStatus(status, () => Lang.T("phone.quick", code), false);
+                Mode(true, code);
+                page.SetStatus(status, () => Lang.T("quick.waiting"), false);
                 quickPoll.Start();
                 return Reply("{\"ok\":true,\"code\":" + PhoneLink.Json.Str(code) + "}");
             }
@@ -288,7 +381,7 @@ namespace NativeAIO.Screens
         // (comme QuickConnectScreen), après avoir laissé au téléphone le temps de l'apprendre.
         async void CheckQuick()
         {
-            if (Closed || quickSecret == null || quickDone) return;
+            if (Gone || quickSecret == null || quickDone) return;
             if (busy) { quickPoll.Start(); return; }
             busy = true;
             Server.Found server = found;
@@ -301,17 +394,17 @@ namespace NativeAIO.Screens
                 catch (Exception)
                 {
                     // Le serveur oublie un code au bout d'un moment : la question échoue.
-                    if (!Closed && secret == quickSecret) QuickFailed(Lang.T("quick.expired"));
+                    if (!Gone && secret == quickSecret) QuickFailed(Lang.T("quick.expired"));
                     return;
                 }
-                if (Closed || secret != quickSecret) return;
+                if (Gone || secret != quickSecret) return;
                 if (!r.Authenticated) { quickPoll.Start(); return; }
 
                 page.SetStatus(status, () => Lang.T("quick.approved"), false);
                 Probe.Log("phone", "connexion rapide approuvée");
                 ShowLoading();
                 AuthResult auth = await api.Post<AuthResult>("/Users/AuthenticateWithQuickConnect", new SecretBody { Secret = secret });
-                if (Closed) return;
+                if (Gone) return;
                 quickSecret = null;
                 quickDone = true;
                 Session.SetServer(server.Base, server.Name);
@@ -321,7 +414,7 @@ namespace NativeAIO.Screens
             }
             catch (Exception e)
             {
-                if (Closed) return;
+                if (Gone) return;
                 HideLoading();
                 QuickFailed(e is ApiError a ? SignInScreen.ErrorText(a) : Lang.T("error.unknown"));
             }
@@ -333,6 +426,7 @@ namespace NativeAIO.Screens
             quickPoll.Stop();
             quickSecret = null;
             quickError = why;
+            Mode(false);
             page.SetStatus(status, () => Lang.T("phone.opened"), false);
             page.SetStatus(error, () => why, true);
         }
@@ -348,12 +442,14 @@ namespace NativeAIO.Screens
             return Task.FromResult(reply);
         }
 
-        // Écran de chargement du démarrage à la place de la carte, en fondu de 0,3 s.
+        // Écran de chargement du démarrage à la place des deux cartes, en fondu de 0,3 s.
         void ShowLoading()
         {
             if (loading) return;
             loading = true;
+            left.Stop();
             page.Stop();
+            left.View.Hide();
             page.View.Hide();
             splash.Opacity = 0f;
             splash.Show();
@@ -365,7 +461,7 @@ namespace NativeAIO.Screens
             clock.Restart();
         }
 
-        // Connexion refusée : la carte revient (avec l'erreur, posée par l'appelant).
+        // Connexion refusée : les cartes reviennent (avec l'erreur, posée par l'appelant).
         void HideLoading()
         {
             if (!loading || leaving) return;
@@ -373,7 +469,9 @@ namespace NativeAIO.Screens
             fade?.Stop();
             streak.Stop();
             splash.Hide();
+            left.View.Show();
             page.View.Show();
+            left.Appear();
             page.Appear();
         }
 
@@ -381,19 +479,19 @@ namespace NativeAIO.Screens
         // l'écran suivant, qui ferme celui-ci et arrête le serveur.
         async void Finish(Screen next)
         {
-            if (leaving || Closed) return;
+            if (leaving || host.Closed) return;
             leaving = true;
             quickPoll.Stop();
             life.Stop();
             HomeScreen.Prepare();
             await StartScreen.EndStreak(streak, clock, MinPasses);
-            if (!Closed) Nav.Reset(next);
+            if (!host.Closed) host.Nav.Reset(next);
         }
 
         // Erreur montrée sur la TV et renvoyée au téléphone.
         PhoneLink.Reply Refuse(string why)
         {
-            if (!Closed)
+            if (!Gone)
             {
                 page.SetStatus(status, () => Lang.T("phone.opened"), false);
                 page.SetStatus(error, () => why, true);
@@ -414,8 +512,8 @@ namespace NativeAIO.Screens
             "signin.title", "signin.help", "signin.username", "signin.password", "signin.submit",
             "signin.change_server", "signin.missing", "signin.busy",
             "phone.done_title", "phone.done_help", "phone.invalid_title", "phone.invalid", "phone.lost",
-            "signin.quick_connect", "quick.title", "quick.hint", "quick.waiting", "quick.approved",
-            "quick.expired", "quick.new_code", "auth.back", "phone.quick_gone",
+            "signin.quick_use", "auth.or", "quick.waiting", "quick.approved",
+            "quick.expired", "quick.new_code", "phone.quick_gone",
         };
 
         static string template;

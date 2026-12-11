@@ -6,11 +6,13 @@
 // - Logo d'AIOStreams, puis une carte (AUTH_CARD : arrondi 16 → 24 px, bordure blanche à 10 %,
 //   fond presque noir) ou le contenu sans carte (« Qui regarde ? »), le tout centré.
 // - Arrêts parcourus avec Haut/Bas : champ, bouton blanc, rangée de liens (Gauche/Droite), élément
-//   propre à l'écran (Custom). Saisie au clavier de la TV comme l'ancien Ui/Form (LECONS.md) : OK
+//   propre à l'écran (Custom). Deux cartes peuvent être posées côte à côte (Pair : connexion et
+//   téléphone, demande de l'auteur 2026-12-11) ; Gauche/Droite non utilisées passent à Beyond. Saisie au clavier de la TV comme l'ancien Ui/Form (LECONS.md) : OK
 //   ouvre le clavier ; Retour, OK, Haut ou Bas le referment ; « Terminé » passe à l'arrêt suivant.
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using NativeAIO.Core;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 using Size = Tizen.NUI.Size;
@@ -22,7 +24,7 @@ namespace NativeAIO.Ui
         public enum Kind { Url, Text, Password }
 
         public const int LogoD = 96, CardW = 576, Pad = 36, Inner = CardW - 2 * Pad, Wide = 1152;
-        const int LogoGap = 48, CardGap = 24, PageGap = 48, HelpGap = 6, CardR = 24, Border = 2;
+        const int LogoGap = 48, CardGap = 24, PageGap = 48, HelpGap = 6, CardR = 24, Border = 2, PairGap = 48;
         const int FieldH = 60, FieldR = 12, LabelH = 28, LabelGap = 10, LineH = 24;
         const int ButtonH = Theme.ButtonHeight, PillH = Theme.PillHeight, PillPad = 18, PillGap = 12;
 
@@ -70,11 +72,29 @@ namespace NativeAIO.Ui
         readonly View cardBorder, cardFill, body;
         readonly ImageView logo;
         Animation appear; // gardée dans un champ
-        int focus = -1, linkFocus;
+        int focus = -1, linkFocus, saved = -1;
         bool editing;
+        AuthPage partner;   // carte voisine (Pair)
+        bool onRight;
+        int content;        // hauteur du contenu de la carte, relevée par Layout
 
         public View View { get; } = new View { Size = new Size(1920, 1080) };
         public bool Editing => editing;
+
+        // Gauche/Droite que la carte n'utilise pas (passage à la carte voisine) ; vrai si pris.
+        public Func<string, bool> Beyond;
+
+        // Vrai si un arrêt de la carte a le focus.
+        public bool HasFocus => focus >= 0 && focus < items.Count && IsStop(items[focus]);
+
+        // Deux cartes côte à côte, de même hauteur, centrées ensemble sous un seul logo.
+        public static void Pair(AuthPage left, AuthPage right)
+        {
+            left.partner = right;
+            right.partner = left;
+            right.onRight = true;
+            right.logo.Hide();
+        }
 
         // Fond commun : couleur du thème et halo indigo du web en haut, en ellipse (transparent à
         // 60 % de la hauteur et à ±35 % de la largeur, d'après les captures du web).
@@ -289,6 +309,32 @@ namespace NativeAIO.Ui
 
         public void Focus(TextField field) => Focus(items.Find(x => x.Field == field));
 
+        // La carte voisine prend le focus : celle-ci le perd et retient où il était.
+        public void Blur()
+        {
+            if (editing) StopEditing();
+            saved = focus;
+            focus = -1;
+            Paint();
+        }
+
+        // Le focus revient là où il était avant Blur (ou au premier arrêt).
+        public void Resume()
+        {
+            focus = saved >= 0 && saved < items.Count && IsStop(items[saved]) ? saved : -1;
+            if (focus < 0) Move(1);
+            else if (items[focus].Type == Type.Links && !items[focus].Links[linkFocus].Shown) linkFocus = FirstLink(items[focus]);
+            Paint();
+        }
+
+        // Nouveau texte d'un titre ou d'une explication.
+        public void SetText(Item it, Func<string> make)
+        {
+            it.Make = make;
+            it.Text.Text = make?.Invoke() ?? "";
+            Layout();
+        }
+
         // Apparition en fondu de 0,3 s (le web : fondu et légère montée).
         public void Appear()
         {
@@ -340,7 +386,7 @@ namespace NativeAIO.Ui
                 {
                     // Nombre de lignes lu sur la TV ; à défaut, estimé (18 pt : ~9,2 px par caractère, LECONS.md).
                     int lines = it.Text.Text.Length == 0 ? 1 : it.Text.LineCount;
-                    if (lines <= 0) lines = Math.Max(1, (int)Math.Ceiling(it.Text.Text.Length * 9.2 / W));
+                    if (lines <= 0) lines = Math.Max(1, (int)Math.Ceiling(Lang.Len(it.Text.Text) * 9.2 / W));
                     it.Height = lines * LineH;
                     it.Text.Size = new Size(W, it.Height);
                 }
@@ -351,21 +397,32 @@ namespace NativeAIO.Ui
                 if (it.Type == Type.Links) PlaceLinks(it);
                 y += it.Height;
             }
-            int content = y;
-            int total = LogoD + LogoGap + content + (card ? 2 * Pad : 0);
+            content = y;
+            Place();
+            partner?.Place();
+            Paint();
+        }
+
+        // Logo et carte ; deux cartes côte à côte prennent la hauteur de la plus haute, posées
+        // de part et d'autre du milieu de l'écran (48 px entre elles).
+        void Place()
+        {
+            int inside = partner != null ? Math.Max(content, partner.content) : content;
+            int total = LogoD + LogoGap + inside + (card ? 2 * Pad : 0);
             int top = Math.Max(40, (1080 - total) / 2);
             logo.Position = new Position((1920 - LogoD) / 2, top);
             int below = top + LogoD + LogoGap;
             if (card)
             {
-                int h = content + 2 * Pad;
-                cardBorder.Position = new Position((1920 - CardW) / 2, below);
+                int x = partner == null ? (1920 - CardW) / 2 : onRight ? (1920 + PairGap) / 2 : (1920 - PairGap) / 2 - CardW;
+                int h = inside + 2 * Pad;
+                cardBorder.Position = new Position(x, below);
                 cardBorder.Size = new Size(CardW, h);
                 cardFill.Size = new Size(CardW - 2 * Border, h - 2 * Border);
-                body.Position = new Position((1920 - CardW) / 2 + Pad, below + Pad);
+                // Carte moins haute que sa voisine : contenu centré dans la hauteur.
+                body.Position = new Position(x + Pad, below + Pad + (inside - content) / 2);
             }
             else body.Position = new Position(0, below);
-            Paint();
         }
 
         void PlaceLinks(Item it)
@@ -425,11 +482,13 @@ namespace NativeAIO.Ui
                 case "Down": Move(1); return true;
                 case "Left":
                 case "Right":
-                    if (it.Type != Type.Links) return false;
-                    int step = key == "Left" ? -1 : 1;
-                    for (int i = linkFocus + step; i >= 0 && i < it.Links.Count; i += step)
-                        if (it.Links[i].Shown) { linkFocus = i; Paint(); break; }
-                    return true;
+                    if (it.Type == Type.Links)
+                    {
+                        int step = key == "Left" ? -1 : 1;
+                        for (int i = linkFocus + step; i >= 0 && i < it.Links.Count; i += step)
+                            if (it.Links[i].Shown) { linkFocus = i; Paint(); return true; }
+                    }
+                    return (Beyond != null && Beyond(key)) || it.Type == Type.Links;
             }
             if (!ok) return false;
             if (it.Type == Type.Field) StartEditing(it.Field);

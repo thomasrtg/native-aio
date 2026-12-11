@@ -69,7 +69,7 @@ namespace NativeAIO.Core
         }
 
         // Texte affiché : balises retirées, entités WebVTT courantes rendues.
-        static string Plain(string text)
+        public static string Plain(string text)
         {
             string t = Tags.Replace(text, "");
             t = t.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&nbsp;", " ").Replace("&lrm;", "").Replace("&rlm;", "").Replace("&amp;", "&");
@@ -207,7 +207,7 @@ namespace NativeAIO.Core
             double total = Math.Round(Math.Abs(ms) / 100.0) / 10;
             int minutes = (int)Math.Floor(total / 60);
             double sec = total - minutes * 60;
-            string sep = Lang.Current == "fr" ? "," : ".";
+            string sep = Lang.Culture.NumberFormat.NumberDecimalSeparator;
             string s = sec.ToString(minutes > 0 ? "00.0" : "0.0", CultureInfo.InvariantCulture).Replace(".", sep);
             string sign = ms > 0 ? "+" : "−";
             return minutes > 0 ? sign + minutes + ":" + s : Lang.T("sub.seconds", sign + s);

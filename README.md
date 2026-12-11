@@ -25,12 +25,13 @@ The player screenshot is a composite: the TV does not capture video, so the real
 
 - Sign-in by address, user name and password, or Quick Connect; "Who's watching?" for several users on one configuration.
 - Sign-in with a phone: scan a QR code on the TV and type the server address and sign-in details (or use Quick Connect) on the phone instead of the remote.
-- Home with a featured banner, "Continue watching", "Next up", "Upcoming" and the catalogue rows; cards open on focus and play their trailer.
+- Home with a featured banner, "Continue watching", "Next up", "Upcoming" and the catalogue rows; cards open on focus and play their trailer, and so does the banner when you stop on a title.
 - Title pages with seasons, episodes, cast, similar titles and collections; list of versions (streams) for each title.
-- Native 4K player: audio and subtitle tracks, subtitles drawn by the app (style, offset, automatic sync), skip recap / intro / credits, next episode, resume.
+- Native 4K player: audio and subtitle tracks, subtitles drawn by the app (style, offset, automatic sync), skip recap / intro / credits, next episode, resume, chapters (list and CH+ / CH-), playback speed, and an automatic switch to the next version when one fails to play.
+- Live TV, shown only when your AIOStreams server provides channels (from an addon of its configuration): channel list with groups and a preview beside it, full screen with CH+ / CH-, favourite and recent channels (also on the home screen), pause and back to live, previous channel, programme guide with reminders, channels in search.
 - Search with an on-screen keyboard (QWERTY or AZERTY), Discover (catalogues and filters), Calendar, Favourites, History, person pages.
 - Long press OK on a card for its menu (play, choose a version, mark watched, remove from "Continue watching", favourites).
-- Settings that follow the AIOStreams web app, themes, English and French interface.
+- Settings that follow the AIOStreams web app, themes, interface in 10 languages (English, French, German, Spanish, Italian, Polish, Portuguese, Brazilian Portuguese, Malay, Simplified Chinese).
 - Optional spoiler protection: episodes you haven't started show a blurred picture, without their title and description, until you select them.
 - Crash report: after an unexpected close, the app offers a QR code that opens a prefilled GitHub issue on your phone. The TV sends nothing; you read the report before posting it.
 - New version notice: at start, the app checks the latest release on GitHub and, if it is newer, says so each time it opens. Install the update yourself with Apps2Samsung, as below.
@@ -39,6 +40,10 @@ The player screenshot is a composite: the TV does not capture video, so the real
 
 - An AIOStreams server with its Jellyfin-compatible API ("Jellyfin apps" in the AIOStreams configuration).
 - A Samsung TV running Tizen. Native AIO targets Tizen 6.0 (2021 models) and later. The author tests it on one 2021 model running Tizen 6.0. A user reports that it works on a 2024 model running Tizen 9 (exact model and extent of testing unknown). Other models and Tizen versions are untested.
+
+## Translations
+
+Most texts in other languages come from the translations of the AIOStreams web app; the rest were written for Native AIO and may read awkwardly. Corrections and new languages are welcome: open an issue or a pull request. Each language is one text file, `src/NativeAIO/res/lang/<code>.txt`, one line per text, with `en.txt` as the reference.
 
 ## Install
 

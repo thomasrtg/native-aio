@@ -15,7 +15,7 @@ namespace NativeAIO.Core
         // Types de catalogues montrés, comme la version web.
         static readonly HashSet<string> Shown = new HashSet<string> { "movies", "tvshows", "boxsets", "mixed" };
 
-        static string Q(string path, params (string, object)[] query)
+        internal static string Q(string path, params (string, object)[] query)
         {
             var sb = new StringBuilder(path);
             char sep = '?';
@@ -92,6 +92,7 @@ namespace NativeAIO.Core
             {
                 foreach (Item it in part ?? new Item[0])
                 {
+                    if (part != resume.Result?.Items) it.FromNextUp = true;
                     if (it.Id == null || seen.Contains(it.Id) || (it.SeriesId != null && seen.Contains(it.SeriesId))) continue;
                     seen.Add(it.Id);
                     if (it.SeriesId != null) seen.Add(it.SeriesId);
@@ -107,7 +108,7 @@ namespace NativeAIO.Core
             if (merge) return (list, null);
             // « À suivre » : tel que le serveur l'envoie, comme le web.
             var nextUp = new List<Item>();
-            foreach (Item it in next.Result?.Items ?? new Item[0]) if (it.Id != null) nextUp.Add(it);
+            foreach (Item it in next.Result?.Items ?? new Item[0]) if (it.Id != null) { it.FromNextUp = true; nextUp.Add(it); }
             return (list, nextUp);
         }
 
@@ -317,6 +318,9 @@ namespace NativeAIO.Core
             return Lang.T("date.day_long", Part("date.days", (int)l.DayOfWeek), LongDate(d));
         }
 
+        // « vendredi 12 déc. » (jours du guide de la TV en direct).
+        public static string DayName(DateTime d) => Part("date.days", (int)d.ToLocalTime().DayOfWeek) + " " + ShortDate(d, false);
+
         // « il y a 3 h », « il y a 2 j », puis la date (relativeTime du web).
         public static string Ago(DateTime d)
         {
@@ -384,8 +388,29 @@ namespace NativeAIO.Core
         // SkipSubtitles (web, 2026-11-07) : le serveur ne demande pas les sous-titres des addons
         // pour la première version de la liste ; le lecteur les demande pour la version lue
         // (PlayerScreen.AskSubtitles).
-        public static Task<PlaybackInfo> Versions(string id, bool refresh = false) =>
-            Session.Client.PostSlow<PlaybackInfo>(Q($"/Items/{id}/PlaybackInfo", ("userId", Session.UserId)),
+        // Liste allégée (MediaSourceFields, web du 2026-11-11) : seulement ce que la liste montre ;
+        // la version complète est demandée juste avant sa lecture (PlayerScreen.Complete), ce qui
+        // remplace la demande des sous-titres des addons faite après le démarrage. Essai
+        // (2026-12-11) : désactivée tant que la sonde n'a pas montré qu'elle fait gagner du temps
+        // (/light?on=1 pour la mesurer).
+        public static bool LightVersions = false;
+        const string ListedFields = "Id,Type,Name,RunTimeTicks,aiostreams";
+
+        public static async Task<PlaybackInfo> Versions(string id, bool refresh = false)
+        {
+            bool light = LightVersions;
+            var t = System.Diagnostics.Stopwatch.StartNew();
+            PlaybackInfo info = await AskVersions(id, refresh, light);
+            int n = 0;
+            foreach (Source s in info?.MediaSources ?? new Source[0]) { s.Light = light; n++; }
+            Probe.Log("versions", $"liste {(light ? "allégée" : "complète")} : {n} réponses en {t.ElapsedMilliseconds} ms");
+            return info;
+        }
+
+        static Task<PlaybackInfo> AskVersions(string id, bool refresh, bool light) =>
+            Session.Client.PostSlow<PlaybackInfo>(light
+                    ? Q($"/Items/{id}/PlaybackInfo", ("userId", Session.UserId), ("MediaSourceFields", ListedFields))
+                    : Q($"/Items/{id}/PlaybackInfo", ("userId", Session.UserId)),
                 new PlaybackInfoBody
                 {
                     UserId = Session.UserId,
@@ -590,6 +615,22 @@ namespace NativeAIO.Core
             await Task.WhenAll(Worker(), Worker(), Worker(), Worker());
         }
 
+        // Série abandonnée ou reprise (useSetDropped du web) : « Likes » à faux l'abandonne, à vrai
+        // la reprend (effacer la note effacerait aussi une note chiffrée).
+        public static Task<UserItemData> SetDropped(string seriesId, bool dropped) =>
+            Session.Client.Post<UserItemData>(Q($"/UserItems/{seriesId}/Rating", ("userId", Session.UserId), ("Likes", dropped ? "false" : "true")));
+
+        // Le serveur sait-il abandonner une série ? Réponse connue seulement une fois les
+        // fonctions reçues (Features), faux d'ici là.
+        public static bool CanDrop
+        {
+            get
+            {
+                Task<AioFeatures> f = Features();
+                return f.Status == TaskStatus.RanToCompletion && (f.Result.Dropped ?? 0) > 0;
+            }
+        }
+
         // Note personnelle de 0 à 10 (useSetRating du web) ; null l'efface.
         public static Task<UserItemData> SetRating(string id, double? rating) =>
             rating == null
@@ -733,11 +774,17 @@ namespace NativeAIO.Core
     [DataContract]
     public class Item
     {
+        // Venu de « À suivre » (/Shows/NextUp) sur l'accueil, réuni ou non à « Reprendre » : le
+        // menu de la carte propose alors d'abandonner la série (web, 2026-12-07).
+        public bool FromNextUp;
         [DataMember] public string Id;
         [DataMember] public string Name;
         [DataMember] public string Type;
         [DataMember] public string CollectionType;
         [DataMember] public string Overview;
+        // Chaîne de la TV en direct (rangée de l'accueil, recherche) : numéro et programme en cours.
+        [DataMember] public string ChannelNumber;
+        [DataMember] public LiveProgram CurrentProgram;
         [DataMember] public string[] Genres;
         [DataMember] public int? ProductionYear;
         [DataMember] public long? RunTimeTicks;
@@ -819,6 +866,7 @@ namespace NativeAIO.Core
     public class Source
     {
         public bool SubtitlesAsked; // sous-titres des addons déjà demandés pour cette version (lecteur)
+        public bool Light;          // venue d'une liste allégée : lien et pistes à demander avant la lecture
         [DataMember] public string Id;
         [DataMember] public string Name;
         [DataMember] public string Type;
@@ -827,6 +875,7 @@ namespace NativeAIO.Core
         [DataMember] public string Path;
         [DataMember] public string Container;
         [DataMember] public long? Bitrate;
+        [DataMember] public bool IsInfiniteStream; // chaîne en direct (sans fin ni durée)
         [DataMember] public MediaStream[] MediaStreams;
         [DataMember] public int? DefaultAudioStreamIndex; // piste par défaut : « Langue originale »
     }
@@ -945,6 +994,7 @@ namespace NativeAIO.Core
         [DataMember] public string LastPlayedDate;
         [DataMember] public int? PlayCount;
         [DataMember] public double? Rating; // note personnelle, de 0 à 10
+        [DataMember] public bool? Likes;    // false : série abandonnée (fonction « dropped »)
     }
 
     // Champs ajoutés par AIOStreams.

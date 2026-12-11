@@ -17,13 +17,15 @@ namespace NativeAIO
     class App : NUIApplication
     {
         public const string DisplayName = "Native AIO"; // nom affiché (module 15)
-        public const string AppVersion = "1.2.2"; // à garder égale à celle de tizen-manifest.xml
+        public const string AppVersion = "1.3.0"; // à garder égale à celle de tizen-manifest.xml
         public static new App Current { get; private set; }
 
         Navigator nav;
         Measure measure;
         Sidebar sidebar;
         LinkBanner linkBanner;
+        ReminderBox reminderBox;
+        readonly HashSet<string> keysTaken = new HashSet<string>(); // touches prises par la fenêtre d'un rappel
 
         protected override void OnCreate()
         {
@@ -75,6 +77,11 @@ namespace NativeAIO
                 sidebar.ApplyTheme();
             };
 
+            // Rappels de la TV en direct (étape 3c) : fenêtre au-dessus des écrans et de la barre.
+            reminderBox = new ReminderBox(nav, WatchReminder);
+            win.Add(reminderBox.View);
+            nav.Changed += () => reminderBox.Check();
+
             measure = new Measure();
             win.Add(measure.View); // ajoutée après : reste au-dessus des écrans
             Probe.Boot("panneau de mesures posé");
@@ -100,6 +107,7 @@ namespace NativeAIO
             Probe.Log("app", "pause");
             Crash.Pause();
             pausedAt = DateTime.UtcNow;
+            reminderBox?.Pause(true);
             nav?.Top?.OnAppPause();
         }
 
@@ -109,6 +117,7 @@ namespace NativeAIO
             Probe.Log("app", "resume");
             Crash.Resume();
             nav?.Top?.OnAppResume();
+            reminderBox?.Pause(false);
             if (pausedAt != null && DateTime.UtcNow - pausedAt.Value >= TimeSpan.FromMinutes(30)) AskWhoAgain();
             pausedAt = null;
         }
@@ -167,6 +176,7 @@ namespace NativeAIO
         void HandleKeyUp(string key, string origin)
         {
             Probe.Log("keyup", key + origin);
+            if (keysTaken.Remove(key)) return;
             if (sidebar.Focused) return;
             nav.Top?.OnKeyUp(key);
         }
@@ -203,8 +213,9 @@ namespace NativeAIO
 
         // Lecture lancée sans passer par la liste des liens, depuis le début : premier lien jouable
         // dont le débit annoncé ne dépasse pas max (bit/s), pour que le réseau ne coupe pas la
-        // lecture. Rend un compte rendu court (jamais l'adresse du fichier).
-        public async System.Threading.Tasks.Task<string> ProbePlay(string id, long max)
+        // lecture. Avec n > 0 : le n-ième lien jouable, débit connu ou non (chaînes en direct).
+        // Rend un compte rendu court (jamais l'adresse du fichier).
+        public async System.Threading.Tasks.Task<string> ProbePlay(string id, long max, int n = 0)
         {
             Item target = await Library.Full(id);
             if (target == null) return "titre introuvable";
@@ -223,8 +234,9 @@ namespace NativeAIO
                 if (pick == null && s.Bitrate <= max) pick = s;
             }
             string report = $"{playable.Count} liens, {known} avec débit annoncé";
-            if (pick == null) return report + $", aucun d'au plus {max / 1000000} Mb/s";
-            report += $", n° {playable.IndexOf(pick) + 1} choisi : {pick.Bitrate / 1000} kb/s, {pick.Name}";
+            if (n > 0) pick = n <= playable.Count ? playable[n - 1] : null;
+            if (pick == null) return report + (n > 0 ? $", pas de lien n° {n}" : $", aucun d'au plus {max / 1000000} Mb/s");
+            report += $", n° {playable.IndexOf(pick) + 1} choisi : {(pick.Bitrate ?? 0) / 1000} kb/s, {pick.Name}, {pick.Container}, direct : {pick.IsInfiniteStream}";
             Probe.Log("probe", "lecture : " + report);
             nav.Push(new PlayerScreen(target, show, pick, playable, info.PlaySessionId, 0, all: all));
             return report;
@@ -242,12 +254,17 @@ namespace NativeAIO
             if (!sidebar.Enter()) KeyIgnored();
         }
 
+        // L'écran visible a changé de section sans changer d'écran (TV en direct en plein écran :
+        // plus de barre latérale).
+        public void SyncSidebar() => sidebar.Sync(nav.Top);
+
         // Après un changement de langue : tous les textes affichés sont relus.
         public void ApplyTexts()
         {
             nav.ApplyTexts();
             sidebar.ApplyTexts();
             linkBanner.ApplyTexts();
+            reminderBox.ApplyTexts();
             measure.ApplyTexts();
         }
 
@@ -265,6 +282,13 @@ namespace NativeAIO
             Crash.Note("key " + key);
             measure.KeyDown(key);
 
+            // Fenêtre d'un rappel ouverte : elle prend toutes les touches (sauf la rouge).
+            if (reminderBox.IsOpen && key != "XF86Red")
+            {
+                keysTaken.Add(key);
+                if (!reminderBox.OnKey(key)) KeyIgnored();
+                return;
+            }
             if (key == "XF86Back" || key == "Escape")
             {
                 if (sidebar.Focused) { sidebar.Leave(); return; }
@@ -283,6 +307,25 @@ namespace NativeAIO
                 return;
             }
             if (!nav.OnKey(key) && key == "Left") ToSidebar();
+        }
+
+        // « Regarder » dans la fenêtre d'un rappel : la chaîne en plein écran. Sur l'écran des
+        // chaînes, sur place ; pendant un film ou une bande-annonce, le lecteur est fermé d'abord
+        // (position envoyée comme avec Retour) ; ailleurs, l'écran des chaînes s'ouvre dessus.
+        // Logo et numéro de la chaîne demandés au serveur (le rappel ne garde que nom et id).
+        async void WatchReminder(LiveTv.Reminder r)
+        {
+            var c = new Channel { Id = r.ChannelId, Name = r.ChannelName, Type = "TvChannel" };
+            try
+            {
+                Item it = await Library.Details(r.ChannelId);
+                if (it != null) c = LiveTv.AsChannel(it);
+            }
+            catch (Exception e) { Probe.Log("live", "chaîne du rappel non relue : " + e.Message); }
+            if (sidebar.Focused) sidebar.Leave();
+            if (nav.Top is PlayerScreen || nav.Top is TrailerScreen) nav.Back();
+            if (nav.Top is LiveScreen live) live.WatchNow(c);
+            else nav.Push(new LiveScreen(c));
         }
 
         static void Main(string[] args)

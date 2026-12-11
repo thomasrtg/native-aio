@@ -1,6 +1,7 @@
 // Barre latérale (module 13), comme la version web : une colonne d'icônes dans la marge
 // de gauche des écrans principaux (Accueil, Découvrir, Recherche, Favoris, Historique,
-// Calendrier, Paramètres), dans l'ordre de la version web.
+// Calendrier, Paramètres), dans l'ordre de la version web. TV en direct (2026-12-10) : au-dessus
+// du Calendrier (choix de l'auteur), seulement si le serveur a des chaînes (LiveTv.Check).
 // - En haut, le profil (photo, sinon l'initiale) : OK ouvre « Qui regarde ? ».
 // - Puis les sections, Paramètres tout en bas. Icônes Boxicons de la version web.
 // - On y entre par Gauche depuis le bord gauche d'un écran ; Droite ou Retour en sort.
@@ -29,6 +30,7 @@ namespace NativeAIO.Ui
             public string Section, TextKey;
             public Func<Screen> Make; // null : l'accueil
             public int Y;
+            public bool Hidden; // section absente (TV en direct sans chaînes)
             public View Box;
             public ImageView Light, Dark;
         }
@@ -75,7 +77,9 @@ namespace NativeAIO.Ui
             Add("search", "nav_search", "nav.search", () => new SearchScreen(), FirstY + 2 * Step);
             Add("favorites", "nav_heart", "nav.favorites", () => new FavoritesScreen(), FirstY + 3 * Step);
             Add("history", "nav_history", "nav.history", () => new HistoryScreen(), FirstY + 4 * Step);
-            Add("calendar", "nav_calendar", "nav.calendar", () => new CalendarScreen(), FirstY + 5 * Step);
+            Add("live", "nav_tv", "nav.live", () => new LiveScreen(), FirstY + 5 * Step);
+            Add("calendar", "nav_calendar", "nav.calendar", () => new CalendarScreen(), FirstY + 6 * Step);
+            Layout();
             Add("settings", "nav_cog", "nav.settings", () => new SettingsScreen(), BottomY);
 
             tip = new View { Size = new Size(200, TipH), BackgroundColor = Theme.Panel }.Rounded(Theme.RadiusLarge);
@@ -108,9 +112,42 @@ namespace NativeAIO.Ui
             if (s == null) { View.Hide(); return; }
             current = s;
             View.Show();
-            if (userShown != Session.UserId) ShowUser();
+            if (userShown != Session.UserId) { ShowUser(); CheckLive(); }
+            else if (liveShown != LiveTv.Shown) Layout(); // réglage « TV en direct » changé
             ApplyTheme(); // thème changé dans les Paramètres
             Paint();
+        }
+
+        bool liveShown; // entrée « TV en direct » montrée à la dernière mise en place
+
+        // TV en direct : entrée montrée une fois que le serveur dit avoir des chaînes, sauf si le
+        // réglage « TV en direct » la masque.
+        async void CheckLive()
+        {
+            Layout();
+            try { if (!await LiveTv.Check()) return; }
+            catch (Exception) { return; }
+            if (Focused) Leave();
+            Layout();
+            Paint();
+        }
+
+        // Place des sections : les unes sous les autres, sans trou pour une section absente ;
+        // Paramètres reste en bas.
+        void Layout()
+        {
+            int y = FirstY;
+            foreach (Entry e in entries)
+            {
+                if (e.Box == null) continue;
+                if (e.Section == "live") e.Hidden = !(liveShown = LiveTv.Shown);
+                if (e.Hidden) { e.Box.Hide(); continue; }
+                e.Box.Show();
+                if (e.Section == "settings") continue;
+                e.Y = y;
+                e.Box.Position = new Position(X, y);
+                y += Step;
+            }
         }
 
         async void ShowUser()
@@ -182,6 +219,7 @@ namespace NativeAIO.Ui
         bool Move(int step)
         {
             int next = focus + step;
+            while (next >= 0 && next < entries.Count && entries[next].Hidden) next += step;
             if (next < 0 || next >= entries.Count) return false;
             focus = next;
             message = null;

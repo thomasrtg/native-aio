@@ -5,7 +5,7 @@
 // <span> du web), calculé seulement quand son opacité n'est pas nulle.
 // Tailles : « Normale » est l'ancienne « Très grande » de Native AIO (26 × 1,5 pt), la taille
 // propre à la TV étant trop petite (l'auteur, 2026-11-15) ; les autres en gardent les
-// proportions du web (0,8 ; 1 ; 1,25 ; 1,5).
+// proportions du web (0,65 ; 0,8 ; 1 ; 1,25 ; 1,5 ; « Très petite » ajoutée le 2026-12-11).
 // Polices : la TV n'a que SamsungOneUI (LECONS.md) ; les autres sont fournies par Native AIO
 // (res/fonts, licences SIL OFL 1.1 et Apache 2.0) et ajoutées une fois au premier sous-titre :
 // avec empattement PT Serif, chasse fixe Cousine, machine à écrire Courier Prime, décontractée
@@ -20,7 +20,7 @@ namespace NativeAIO.Ui
     class SubtitleLook
     {
         public const float BasePoint = 39f;
-        static readonly float[] Scales = { 0.8f, 1f, 1.25f, 1.5f };
+        static readonly float[] Scales = { 0.65f, 0.8f, 1f, 1.25f, 1.5f };
         static readonly float[] OutlinePx = { 0f, 1f, 2f, 3f }; // web, pour un texte de 26 pt
         static readonly string[] Families = { null, "SamsungOneUI", "PT Serif", "Cousine", "Courier Prime", "Comic Neue", "Satisfy" };
         static bool fontsAdded;
@@ -74,6 +74,18 @@ namespace NativeAIO.Ui
 
         public float Point => point;
 
+        // Luminosité en % (100 : couleurs telles quelles). Le lecteur la baisse sur une version
+        // HDR (Prefs.SubtitleHdrBrightness), comme le web : texte, contour et fond assombris,
+        // transparence inchangée. Prise en compte au prochain Apply.
+        public int Brightness = 100;
+
+        Color Dim(Color c)
+        {
+            if (Brightness >= 100) return c;
+            float k = Brightness / 100f;
+            return new Color(c.R * k, c.G * k, c.B * k, c.A);
+        }
+
         public static float SizeScale(string size) => Scales[Math.Max(0, Array.IndexOf(Prefs.SubtitleSizes, size))];
 
         public static Color ColorOf(string hex, float alpha = 1f)
@@ -91,8 +103,8 @@ namespace NativeAIO.Ui
             int font = Math.Max(0, Array.IndexOf(Prefs.SubtitleFonts, Prefs.SubtitleFont));
             text.FontFamily = Families[font] ?? defaultFont;
             text.FontStyle = new PropertyMap().Add("weight", new PropertyValue(Prefs.SubtitleBold ? "bold" : "normal"));
-            text.TextColor = ColorOf(Prefs.SubtitleColor);
-            Color edge = ColorOf(Prefs.SubtitleOutlineColor);
+            text.TextColor = Dim(ColorOf(Prefs.SubtitleColor));
+            Color edge = Dim(ColorOf(Prefs.SubtitleOutlineColor));
             float px = OutlinePx[Math.Max(0, Array.IndexOf(Prefs.SubtitleOutlines, Prefs.SubtitleOutline))] * point / 26f;
             try
             {
@@ -116,7 +128,7 @@ namespace NativeAIO.Ui
             }
             int opacity = Prefs.SubtitleBackgroundOpacity;
             hasBack = opacity > 0;
-            back.BackgroundColor = ColorOf(Prefs.SubtitleBackgroundColor, opacity / 100f);
+            back.BackgroundColor = Dim(ColorOf(Prefs.SubtitleBackgroundColor, opacity / 100f));
             PlaceBack();
         }
 #pragma warning restore CS0618
