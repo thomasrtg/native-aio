@@ -53,6 +53,8 @@ namespace NativeAIO.Core
         // Lecture
         public static bool AutoPlayFirst { get => Flag("autoPlayFirst", false); set => SetFlag("autoPlayFirst", value, false); }
         public static bool PreloadVersions { get => Flag("preloadVersions", false); set => SetFlag("preloadVersions", value, false); }
+        // Réglage en lecture seule, géré par la version web.
+        public static string VersionFilters => web.TryGetValue("versionFilters", out string raw) ? raw : null;
         // Épisode suivant
         public static bool NextAuto { get => ConfigFlag("EnableNextEpisodeAutoPlay"); set => SetConfig("EnableNextEpisodeAutoPlay", value); }
         public static bool NextFallbackFirst { get => Flag("nextFallbackFirst", true); set => SetFlag("nextFallbackFirst", value, true); }

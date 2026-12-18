@@ -939,6 +939,25 @@ namespace NativeAIO.Core
         [DataMember(Name = "type")] public string Type;
         // Même source d'un épisode à l'autre (behaviorHints.bingeGroup de Stremio).
         [DataMember(Name = "bingeGroup")] public string BingeGroup;
+        // Métadonnées que les filtres rapides peuvent lire même si le formateur les masque.
+        [DataMember(Name = "filename")] public string Filename;
+        [DataMember(Name = "folderName")] public string FolderName;
+        [DataMember(Name = "resolution")] public string Resolution;
+        [DataMember(Name = "quality")] public string Quality;
+        [DataMember(Name = "encode")] public string Encode;
+        [DataMember(Name = "visualTags")] public string[] VisualTags;
+        [DataMember(Name = "audioTags")] public string[] AudioTags;
+        [DataMember(Name = "audioChannels")] public string[] AudioChannels;
+        [DataMember(Name = "languages")] public string[] Languages;
+        [DataMember(Name = "editions")] public string[] Editions;
+        [DataMember(Name = "releaseGroup")] public string ReleaseGroup;
+        [DataMember(Name = "indexer")] public string Indexer;
+        [DataMember(Name = "addon")] public string Addon;
+        [DataMember(Name = "seMatched")] public string SeMatched;
+        [DataMember(Name = "rseMatched")] public string[] RseMatched;
+        [DataMember(Name = "regexMatched")] public string RegexMatched;
+        [DataMember(Name = "rankedRegexMatched")] public string[] RankedRegexMatched;
+        [DataMember(Name = "seadex")] public string Seadex;
         // Service de débrid, et release : la même quel que soit l'addon qui donne le fichier
         // (serveur du 2026-11-11 et après) ; la reprise s'y rabat si l'identifiant a disparu.
         [DataMember(Name = "service")] public string Service;

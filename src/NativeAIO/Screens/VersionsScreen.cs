@@ -32,7 +32,7 @@ namespace NativeAIO.Screens
         // Capsule à deux choix : 4 px autour des deux pastilles, 4 px entre elles (comme le web).
         const int CapH = Theme.PillHeight + 8, Half = (IW - 12) / 2;
 
-        enum Zone { List, Toggle, Refresh }
+        enum Zone { List, Filters, Toggle, Refresh }
 
         readonly Item target, show;
         readonly long resumeTicks;
@@ -448,8 +448,7 @@ namespace NativeAIO.Screens
             if (capRing != null) { if (z == Zone.Toggle) capRing.Show(); else capRing.Hide(); }
             refresh.BackgroundColor = z == Zone.Refresh ? Color.White : Theme.Surface;
             refreshIcon.Color = z == Zone.Refresh ? Theme.Ink : Color.White;
-            vlist.Active = z == Zone.List;
-            vlist.Refocus();
+            vlist.FocusFilters(z == Zone.Filters, z == Zone.Refresh || z == Zone.Toggle);
         }
 
         // ---- Touches ----
@@ -467,9 +466,10 @@ namespace NativeAIO.Screens
             switch (key)
             {
                 case "Up":
-                    if (zone == Zone.List)
+                    if (zone == Zone.List || zone == Zone.Filters)
                     {
-                        if (vlist.Up()) { }
+                        if (zone == Zone.List && vlist.Up()) { }
+                        else if (zone == Zone.List && vlist.HasFilters) Enter(Zone.Filters);
                         else if (capsule != null) Enter(Zone.Toggle);
                         else if (canRefresh) Enter(Zone.Refresh);
                         else Ignored();
@@ -479,12 +479,18 @@ namespace NativeAIO.Screens
                     return true;
                 case "Down":
                     if (zone == Zone.Refresh && capsule != null) Enter(Zone.Toggle);
+                    else if ((zone == Zone.Refresh || zone == Zone.Toggle) && vlist.HasFilters) Enter(Zone.Filters);
                     else if (zone != Zone.List && vlist.Focus >= 0) Enter(Zone.List);
                     else if (zone == Zone.List && vlist.Down()) { }
                     else Ignored();
                     return true;
                 case "Left":
                 case "Right":
+                    if (zone == Zone.Filters)
+                    {
+                        if (!vlist.MoveFilter(key == "Left" ? -1 : 1)) Ignored();
+                        return true;
+                    }
                     if (zone != Zone.Toggle) return false;
                     long want = key == "Left" ? resumeTicks : 0;
                     if (want == startTicks) { Ignored(); return true; }
@@ -494,6 +500,7 @@ namespace NativeAIO.Screens
                 case "Return":
                 case "KP_Enter":
                     if (zone == Zone.Refresh) { SearchAgain(); return true; }
+                    if (zone == Zone.Filters) { Enter(Zone.List); return true; }
                     if (zone == Zone.Toggle)
                     {
                         startTicks = startTicks > 0 ? 0 : resumeTicks;

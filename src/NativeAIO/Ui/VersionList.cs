@@ -10,6 +10,7 @@
 // Les cartes sont créées au tour de boucle suivant, une à la fois, autour du focus.
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 using NativeAIO.Core;
@@ -40,7 +41,14 @@ namespace NativeAIO.Ui
             public Animation Fade; // gardée dans un champ
         }
 
-        readonly int left, width, listTop, listH, panelTop, panelBottom;
+        readonly int left, width, panelTop, panelBottom;
+        int listTop, listH, generation;
+        readonly View parent, clip;
+        Source[] all;
+        VersionFilterBar filters;
+        string selectedName;
+        public bool HasFilters => filters != null;
+        public bool OnFilters { get; private set; }
         readonly int textX, textW, noticeX, noticeW, namePer, infoPer;
         readonly View list, bar, thumb;
         readonly CardFocus lit; // contour et assombrissement de la carte regardée, qui glissent
@@ -54,7 +62,7 @@ namespace NativeAIO.Ui
         // Version jouée (lecteur) : pastille « Lecture en cours » sur sa carte.
         public Source Current;
         // Le focus est dans la liste (sinon : en-tête de la liste des liens).
-        public bool Active = true;
+        bool Active = true;
 
         public int Versions { get; private set; }
         public int RowCount => rows.Count;
@@ -84,7 +92,8 @@ namespace NativeAIO.Ui
             namePer = Math.Max(20, 84 * textW / 868);
             infoPer = Math.Max(20, 120 * textW / 868);
             // Liste, sous l'en-tête. ClipChildren ne coupe rien sur la TV (voir plus haut).
-            var clip = new View { Position = new Position(0, listTop), Size = new Size(1920, listH) };
+            this.parent = parent;
+            clip = new View { Position = new Position(0, listTop), Size = new Size(1920, listH) };
             list = new View();
             lit = new CardFocus(list, left, width, Theme.RadiusLarge);
             clip.Add(list);
@@ -97,11 +106,11 @@ namespace NativeAIO.Ui
             parent.Add(bar);
         }
 
-        // Versions jouables, dans l'ordre de la liste.
+        // Le lecteur conserve toutes les versions pour la bascule en cas d'échec.
         public List<Source> Playable()
         {
             var l = new List<Source>();
-            foreach (Row r in rows) if (!r.Notice) l.Add(r.Source);
+            foreach (Source s in all) if (s.Type != "Placeholder") l.Add(s);
             return l;
         }
 
@@ -109,6 +118,65 @@ namespace NativeAIO.Ui
         // (index), ceux d'avant toutes les versions en tête, comme placedNotices du web. Focus sur la
         // version en cours s'il y en a une, sinon sur la première.
         public void Place(Source[] sources)
+        {
+            all = sources;
+            Populate(sources);
+            if (Versions > 0) LoadFilters(Prefs.VersionFilters, sources, ++generation);
+        }
+
+        async void LoadFilters(string raw, Source[] sources, int request)
+        {
+            if (string.IsNullOrEmpty(raw)) return;
+            List<VersionFilter> choices;
+            try { choices = await Task.Run(() => VersionFilter.Read(raw, sources, VersionFilter.Fetch)); }
+            catch (Exception) { return; }
+            if (request != generation || closed() || choices.Count == 0) return;
+            guard.Run("VersionFilters", () =>
+            {
+                filters = new VersionFilterBar(parent, left, listTop, width, choices, selectedName);
+                Resize(VersionFilterBar.Height);
+                if (filters.Selected != null) ApplyFilter();
+                else if (focus >= 0)
+                {
+                    selectedName = null;
+                    SetFocus(focus);
+                }
+                UpdateBar();
+            });
+        }
+
+        void Resize(int offset)
+        {
+            listTop += offset;
+            listH -= offset;
+            clip.PositionY = bar.PositionY = listTop;
+            clip.SizeHeight = bar.SizeHeight = listH;
+        }
+
+        public void FocusFilters(bool on, bool inHeader = false)
+        {
+            OnFilters = on && filters != null;
+            filters?.Focus(OnFilters);
+            Active = !OnFilters && !inHeader;
+            Refocus();
+        }
+
+        public bool MoveFilter(int step)
+        {
+            if (!OnFilters || !filters.Move(step)) return false;
+            ApplyFilter();
+            return true;
+        }
+
+        void ApplyFilter()
+        {
+            selectedName = filters.Selected?.Name;
+            ClearRows();
+            Populate(filters.Selected?.Matches ?? all);
+            Start();
+        }
+
+        void Populate(Source[] sources)
         {
             var playable = new List<Source>();
             foreach (Source src in sources) if (src.Type != "Placeholder") playable.Add(src);
@@ -144,6 +212,20 @@ namespace NativeAIO.Ui
         public void Clear()
         {
             Stop();
+            if (filters != null)
+            {
+                filters.Remove();
+                filters = null;
+                OnFilters = false;
+                Resize(-VersionFilterBar.Height);
+            }
+            ClearRows();
+        }
+
+        void ClearRows()
+        {
+            builder?.Stop();
+            builder = null;
             foreach (Row r in rows)
             {
                 r.Fade?.Stop();
@@ -156,12 +238,14 @@ namespace NativeAIO.Ui
             scroll = 0;
             lit.Clear();
             scrollAnim?.Stop();
+            barAnim?.Stop();
             list.PositionY = 0;
             bar.Hide();
         }
 
         public void Stop()
         {
+            generation++;
             builder?.Stop();
             builder = null;
         }
@@ -175,7 +259,7 @@ namespace NativeAIO.Ui
 
         // Focus entré ou sorti de la liste (Active changé) : carte repeinte, contour et
         // assombrissement effacés sur place en sortant, posés sur la carte en revenant.
-        public void Refocus()
+        void Refocus()
         {
             if (Active && focus >= 0) SetFocus(focus);
             else { lit.Hide(); Paint(focus); }

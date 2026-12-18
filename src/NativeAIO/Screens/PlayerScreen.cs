@@ -3544,9 +3544,25 @@ namespace NativeAIO.Screens
             if (cardShown && onCard && panelKind == null) return CardKeys(key);
             if (panelKind == "versions")
             {
+                if (vlist != null && vlist.OnFilters)
+                {
+                    switch (key)
+                    {
+                        case "Left": case "Right":
+                            if (!vlist.MoveFilter(key == "Left" ? -1 : 1)) Ignored();
+                            return true;
+                        case "Down": case "Return": case "KP_Enter": vlist.FocusFilters(false); return true;
+                        case "Up": Ignored(); return true;
+                    }
+                    return false;
+                }
                 switch (key)
                 {
-                    case "Up": if (vlist == null || !vlist.Up()) Ignored(); return true;
+                    case "Up":
+                        if (vlist != null && vlist.Up()) return true;
+                        if (vlist != null && vlist.HasFilters) vlist.FocusFilters(true);
+                        else Ignored();
+                        return true;
                     case "Down": if (vlist == null || !vlist.Down()) Ignored(); return true;
                     case "Return": case "KP_Enter": PanelChoose(); return true;
                     case "Left": case "Right": Ignored(); return true;

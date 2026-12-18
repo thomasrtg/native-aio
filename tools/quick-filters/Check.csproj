@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Use the release's real playback DTOs without loading the Tizen UI on the host. -->
+    <Reference Include="NativeAIO">
+      <HintPath>../../src/NativeAIO/bin/Release/tizen80/NativeAIO.dll</HintPath>
+    </Reference>
+    <Compile Include="../../src/NativeAIO/Core/VersionFilters.cs" />
+    <Compile Include="../../src/NativeAIO/Core/JsonTree.cs" />
+  </ItemGroup>
+</Project>

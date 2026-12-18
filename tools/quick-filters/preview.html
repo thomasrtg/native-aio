@@ -1,0 +1,82 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Native AIO · Version picker preview</title>
+<style>
+  /* VersionsScreen.Build, VersionFilterBar and VersionList.BuildVersion at 1920 × 1080.
+     Desktop font metrics are approximate. Use the existing title screenshot as the underlay. */
+  * { box-sizing:border-box }
+  body { margin:0; width:1920px; height:1080px; display:grid; place-items:center;
+    font:19px/1.2 Arial,sans-serif; color:white; background:linear-gradient(#000c,#000c),url(../../screenshots/title.jpg) }
+  main { width:1056px; height:918px; border-radius:12px; background:#070707; position:relative }
+  header { position:relative; padding:48px 48px 16px; height:184px; border-bottom:1px solid #ffffff0d }
+  header::before { content:""; position:absolute; inset:0; opacity:.25; border-radius:12px 12px 0 0;
+    background:url(../../screenshots/title.jpg) top right / 150% auto; mask-image:linear-gradient(black 30%,transparent) }
+  h1, h2, #total { position:relative; margin:0 }
+  h1 { font-size:28px; line-height:36px }
+  h2 { font-size:19px; font-weight:400; line-height:24px; margin:4px 0 12px; color:#9ca3af }
+  #total { line-height:44px; color:#9ca3af }
+  #refresh, .play { border-radius:50%; width:44px; height:44px; display:grid; place-items:center; background:#ffffff14 }
+  #refresh { position:absolute; top:124px; right:48px }
+  img { width:26px; height:26px; filter:brightness(0) invert(1) }
+  nav { display:flex; gap:16px; height:68px; align-items:flex-start; margin:0 48px; padding-top:14px }
+  nav:empty { display:none }
+  .pill { min-width:72px; text-align:center; padding:0 20px; line-height:44px; background:#ffffff14; border-radius:22px; white-space:nowrap }
+  .pill span { margin-left:8px; opacity:.6 }
+  .selected, .focus .play { background:white; color:#0a0d12 }
+  .focus { box-shadow:0 0 0 3px #0a0a0a,0 0 0 6px white }
+  .focus .play img { filter:brightness(0) }
+  .empty { opacity:.4 }
+  section { margin:16px 48px 0; position:relative }
+  article { display:flex; gap:16px; border-radius:12px; background:#ffffff14; padding:16px; margin-bottom:16px }
+  strong { display:block; font-size:22px; line-height:28px; margin-bottom:4px }
+  p { margin:0; line-height:20px; font-size:18px; color:#d1d5db; white-space:pre-line }
+  aside { position:absolute; right:-40px; top:0; width:4px; background:#ffffff0a; border-radius:2px }
+  aside div { background:#ffffff59; border-radius:2px }
+  footer { position:absolute; bottom:25px; right:32px; color:#ccc; font-size:16px; background:#080808; padding:6px 12px; border-radius:6px }
+</style>
+<main>
+  <header><h1>MobLand</h1><h2>S02E10 · The Queen Is Dead</h2><div id="total"></div>
+    <div id="refresh"><img src="../../src/NativeAIO/res/icons/refresh.png" alt=""></div>
+  </header>
+  <nav></nav>
+  <section></section>
+</main>
+<footer>Desktop layout preview · Mock streams</footer>
+<script src="bin/model.js"></script>
+<script>
+  const state = location.hash.slice(1) || 'after'
+  const chosen = state === 'filtered' ? model.filters[0] : null
+  const rows = model.rows.filter(row => !chosen || chosen.ids.includes(row.id))
+  const nav = document.querySelector('nav'), list = document.querySelector('section')
+  document.querySelector('#total').textContent = model.rows.length + ' versions'
+  function add(parent, tag, cls, text = '') {
+    const child = document.createElement(tag)
+    child.className = cls
+    child.textContent = text
+    parent.append(child)
+    return child
+  }
+  if (state !== 'before') {
+    add(nav, 'div', 'pill' + (!chosen ? ' selected' : ''), 'All')
+    for (const f of model.filters) {
+      const pill = add(nav, 'div', 'pill' + (f === chosen ? ' selected focus' : '') + (!f.ids.length ? ' empty' : ''), f.name)
+      add(pill, 'span', '', String(f.ids.length))
+    }
+  }
+  const height = 918 - 48 - list.offsetTop
+  let full = 0
+  for (const [i,row] of rows.entries()) {
+    const card = add(list, 'article', i === 0 && !chosen ? 'focus' : '')
+    add(add(card, 'div', 'play'), 'img', '').src = '../../src/NativeAIO/res/icons/play_small.png'
+    const text = add(card, 'div', '')
+    add(text, 'strong', '', row.name)
+    add(text, 'p', '', row.description)
+    full += card.offsetHeight + (i ? 16 : 0)
+    if (full > height) card.remove()
+  }
+  if (full > height) {
+    const rail = add(list, 'aside', '')
+    rail.style.height = height + 'px'
+    add(rail, 'div', '').style.height = Math.max(48, height * height / full) + 'px'
+  }
+</script>
