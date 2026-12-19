@@ -333,6 +333,28 @@ namespace NativeAIO.Core
             }
         }
 
+        // Navigation propre à cette TV. Icônes seules tant que l'option n'a pas été activée.
+        const string ExpandSidebarPref = "sidebar.expand";
+        static bool? expandSidebar;
+        public static bool ExpandSidebar
+        {
+            get
+            {
+                if (expandSidebar == null)
+                {
+                    bool v = false;
+                    try { if (Preference.Contains(ExpandSidebarPref)) v = Preference.Get<bool>(ExpandSidebarPref); } catch (Exception) { }
+                    expandSidebar = v;
+                }
+                return expandSidebar.Value;
+            }
+            set
+            {
+                expandSidebar = value;
+                Save(() => Preference.Set(ExpandSidebarPref, value));
+            }
+        }
+
         // Écran de veille (Ui/Ambient.cs) : propre à Native AIO, gardé sur la TV, oui par défaut.
         const string AmbientPref = "ambient.on";
         static bool? ambient;

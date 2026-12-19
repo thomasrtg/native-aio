@@ -675,6 +675,8 @@ namespace NativeAIO.Screens
                     Lang.Set(code);
                     App.Current.ApplyTexts();
                 }));
+            p.AddSection(T("set.navigation"), OnDevice);
+            PrefToggle(p, T("set.expand_sidebar"), T("set.expand_sidebar_help"), () => Prefs.ExpandSidebar, v => Prefs.ExpandSidebar = v);
             // Accueil et grilles, dans l'ordre du web (« À la une sur l'accueil » non repris : lu
             // sur le compte, choisi dans la version web). Effet à la prochaine ouverture de l'écran
             // touché ; l'accueil, toujours ouvert sous les autres écrans, se recharge au retour si

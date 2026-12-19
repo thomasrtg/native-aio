@@ -5,10 +5,8 @@
 // - En haut, le profil (photo, sinon l'initiale) : OK ouvre « Qui regarde ? ».
 // - Puis les sections, Paramètres tout en bas. Icônes Boxicons de la version web.
 // - On y entre par Gauche depuis le bord gauche d'un écran ; Droite ou Retour en sort.
-// - La colonne ne s'élargit pas et n'affiche aucun nom (choix de l'auteur : les icônes
-//   suffisent) ; une bulle à côté du profil donne seulement ses messages.
-// - Section en cours : rond blanc à 24 % ; icône regardée : rond blanc, icône foncée
-//   (charte : focus des boutons) ; profil regardé : contour blanc et liseré sombre (images).
+// - Icônes seules par défaut (choix de l'auteur). Option Interface : les noms apparaissent sur un dégradé
+//   pendant le focus, comme dans TvRail du web.
 using System;
 using System.Collections.Generic;
 using Tizen.NUI;
@@ -22,8 +20,7 @@ namespace NativeAIO.Ui
     class Sidebar
     {
         const int D = 56, X = 20, IconSize = 32, TopY = 60, FirstY = 164, Step = 72, BottomY = 964;
-        const int TipH = 44, TipX = X + D + 16;
-
+        const int TipH = 44, LabelX = X + D + 16, OpenWidth = 300, ShadeWidth = 680;
 
         class Entry
         {
@@ -33,6 +30,7 @@ namespace NativeAIO.Ui
             public bool Hidden; // section absente (TV en direct sans chaînes)
             public View Box;
             public ImageView Light, Dark;
+            public TextLabel Label;
         }
 
         readonly Navigator nav;
@@ -40,6 +38,9 @@ namespace NativeAIO.Ui
         View ring, avatar, tip;
         TextLabel initial, tipLabel;
         ImageView photo;
+        View panel, activePage, highlight;
+        Animation fade;
+        bool expanded;
         string current, userShown, photoUrl;
         int focus;
         Func<string> message; // remplace le nom du profil dans la bulle (chargement, erreur)
@@ -79,14 +80,56 @@ namespace NativeAIO.Ui
             Add("history", "nav_history", "nav.history", () => new HistoryScreen(), FirstY + 4 * Step);
             Add("live", "nav_tv", "nav.live", () => new LiveScreen(), FirstY + 5 * Step);
             Add("calendar", "nav_calendar", "nav.calendar", () => new CalendarScreen(), FirstY + 6 * Step);
-            Layout();
             Add("settings", "nav_cog", "nav.settings", () => new SettingsScreen(), BottomY);
+            Layout();
 
             tip = new View { Size = new Size(200, TipH), BackgroundColor = Theme.Panel }.Rounded(Theme.RadiusLarge);
             tipLabel = new TextLabel { Size = new Size(200, TipH), PointSize = Theme.SizeBody, TextColor = Color.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             tip.Add(tipLabel);
             tip.Hide();
             View.Add(tip);
+        }
+
+        // Créé à la première ouverture avec l'option activée. Le fond est opaque sous le
+        // texte, puis s'estompe. Le volet ne déplace ni les icônes ni le contenu.
+        void BuildPanel()
+        {
+            panel = Gradient.Make(new Position(0, 0), new Size(ShadeWidth, 1080), true, t =>
+            {
+                float u = Math.Max(0f, 2f * t - 1f);
+                return 1f - u * u * (3f - 2f * u);
+            });
+            panel.Opacity = 0;
+            View.Add(panel);
+            panel.LowerToBottom();
+            activePage = Pill(Theme.White(0.10f));
+            highlight = Pill(Theme.Chosen);
+            panel.Add(new View { Position = new Position(X + 12, 139), Size = new Size(OpenWidth - 24, 1), BackgroundColor = Theme.Marked });
+            foreach (Entry e in entries)
+            {
+                e.Label = NameAt(e.Y);
+                if (e.Hidden) e.Label.Hide();
+            }
+            ApplyTexts();
+        }
+
+        View Pill(Color color)
+        {
+            var pill = new View { PositionX = X, Size = new Size(OpenWidth, D), BackgroundColor = color }.Rounded(D / 2);
+            panel.Add(pill);
+            return pill;
+        }
+
+        TextLabel NameAt(int y)
+        {
+            var label = new TextLabel
+            {
+                Position = new Position(LabelX, y), Size = new Size(X + OpenWidth - LabelX - 20, D),
+                VerticalAlignment = VerticalAlignment.Center, PointSize = Theme.SizeHeading,
+                FontStyle = Theme.SemiBold(), TextColor = Theme.Grey, Ellipsis = true
+            };
+            panel.Add(label);
+            return label;
         }
 
         void Add(string section, string icon, string textKey, Func<Screen> make, int y)
@@ -141,11 +184,13 @@ namespace NativeAIO.Ui
             {
                 if (e.Box == null) continue;
                 if (e.Section == "live") e.Hidden = !(liveShown = LiveTv.Shown);
-                if (e.Hidden) { e.Box.Hide(); continue; }
+                if (e.Hidden) { e.Box.Hide(); e.Label?.Hide(); continue; }
                 e.Box.Show();
+                e.Label?.Show();
                 if (e.Section == "settings") continue;
                 e.Y = y;
                 e.Box.Position = new Position(X, y);
+                if (e.Label != null) e.Label.PositionY = y;
                 y += Step;
             }
         }
@@ -175,7 +220,36 @@ namespace NativeAIO.Ui
 
         public void ApplyTexts()
         {
+            if (panel != null)
+            {
+                foreach (Entry e in entries)
+                    if (e.TextKey != null) e.Label.Text = Lang.T(e.TextKey);
+            }
             if (Focused) ShowTip();
+        }
+
+        void Expand(bool show)
+        {
+            if (expanded == show) return;
+            expanded = show;
+            fade?.Stop();
+            if (show)
+            {
+                if (panel == null) BuildPanel();
+                entries[0].Label.Text = string.IsNullOrWhiteSpace(Session.UserName)
+                    ? Lang.T("home.switch_user") : Session.UserName;
+                panel.Show();
+            }
+            var a = new Animation(Theme.Slide);
+            a.AnimateTo(panel, "Opacity", show ? 1f : 0f, Theme.Ease());
+            a.Finished += (o, e) =>
+            {
+                if (fade != a) return;
+                fade = null;
+                if (!expanded) panel.Hide();
+            };
+            fade = a;
+            a.Play();
         }
 
         // Gauche depuis le bord gauche d'un écran : la barre prend le focus, sur la section en cours.
@@ -183,10 +257,11 @@ namespace NativeAIO.Ui
         {
             Screen top = nav.Top;
             if (top?.SidebarSection == null || Focused) return false;
-            focus = Math.Max(0, entries.FindIndex(e => e.Section == current));
+            focus = Math.Max(0, entries.FindIndex(e => !e.Hidden && e.Section == current));
             Focused = true;
             owner = top;
             message = null;
+            Expand(Prefs.ExpandSidebar);
             Paint();
             ShowTip();
             top.OnSidebar(true);
@@ -197,6 +272,7 @@ namespace NativeAIO.Ui
         {
             Focused = false;
             tip.Hide();
+            Expand(false);
             Paint();
             Screen o = owner;
             owner = null;
@@ -221,9 +297,11 @@ namespace NativeAIO.Ui
             int next = focus + step;
             while (next >= 0 && next < entries.Count && entries[next].Hidden) next += step;
             if (next < 0 || next >= entries.Count) return false;
+            int previous = focus;
             focus = next;
             message = null;
-            Paint();
+            Paint(entries[previous]);
+            Paint(entries[focus]);
             ShowTip();
             return true;
         }
@@ -243,20 +321,31 @@ namespace NativeAIO.Ui
 
         void Paint()
         {
-            for (int i = 0; i < entries.Count; i++)
-            {
-                Entry e = entries[i];
-                bool on = Focused && i == focus;
-                if (e.Box == null) { if (on) ring.Show(); else ring.Hide(); continue; }
-                e.Box.BackgroundColor = on ? Color.White : e.Section == current ? Theme.Chosen : Color.Transparent;
-                if (on) { e.Light.Hide(); e.Dark.Show(); }
-                else { e.Dark.Hide(); e.Light.Show(); }
-            }
+            foreach (Entry e in entries) Paint(e);
         }
 
-        // Pas de nom à côté des icônes (demande de l'auteur : les icônes suffisent). La bulle ne
-        // sert qu'aux messages du profil (chargement, un seul utilisateur, erreur), à droite de
-        // l'icône regardée ; largeur estimée (13 px par caractère à 18 pt).
+        void Paint(Entry e)
+        {
+            bool on = Focused && e == entries[focus];
+            bool active = e.Section == current;
+            if (expanded)
+            {
+                if (on) highlight.PositionY = e.Y;
+                if (active)
+                {
+                    if (e.Hidden) activePage.Hide();
+                    else { activePage.PositionY = e.Y; activePage.Show(); }
+                }
+                e.Label.TextColor = on || active || e.Box == null ? Color.White : Theme.Grey;
+            }
+            if (e.Box == null) { if (on) ring.Show(); else ring.Hide(); return; }
+            e.Box.BackgroundColor = expanded ? Color.Transparent : on ? Color.White : active ? Theme.Chosen : Color.Transparent;
+            e.Light.Opacity = expanded && !on && !active ? 0.68f : 1f;
+            if (on && !expanded) { e.Light.Hide(); e.Dark.Show(); }
+            else { e.Dark.Hide(); e.Light.Show(); }
+        }
+
+        // Messages du profil à droite de son nom ou de son icône.
         void ShowTip()
         {
             Entry e = entries[focus];
@@ -266,7 +355,7 @@ namespace NativeAIO.Ui
             tipLabel.Text = text;
             tip.Size = new Size(w, TipH);
             tipLabel.Size = new Size(w, TipH);
-            tip.Position = new Position(TipX, e.Y + (D - TipH) / 2);
+            tip.Position = new Position(expanded ? X + OpenWidth + 16 : LabelX, e.Y + (D - TipH) / 2);
             tip.Show();
             tip.RaiseToTop();
         }
