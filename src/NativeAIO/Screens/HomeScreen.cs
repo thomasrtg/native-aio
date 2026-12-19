@@ -48,7 +48,8 @@ namespace NativeAIO.Screens
         const float MetaSize = 22, OverviewSize = 20;
         // Titres de rangées 50 % plus grands que la charte (22 et 15 pt), demande de l'auteur.
         const float RowTitleSize = 33, RowSubSize = 23;
-        const int VerticalMs = 350, HorizontalMs = 250;
+        const int RestNear = Near + 2;
+        const int VerticalMs = 150, HorizontalMs = 110, PreviewMs = 130, RepeatMs = 180;
         // Bannière à la une (module 14b) : quand elle a le focus, la première rangée descend juste
         // sous elle, son titre rapproché de ses cartes fermées (sinon séparés par la place de la
         // carte ouverte) ; dans les rangées, la bannière sort par le haut.
@@ -97,9 +98,8 @@ namespace NativeAIO.Screens
             public List<string> LandCandidates; // images en largeur possibles, essayées dans l'ordre
             public int LandTry;
             public double Pct; // avancement, 100 si vu
-            // Carte à ±2 du focus : son image en largeur et son logo sont confiés à la TV
-            // (les autres sont seulement téléchargés sur le disque).
-            public bool Near;
+            public bool Near; // voisine dont l’image en largeur et le logo sont confiés à la TV
+            public bool LandRequested; // l'aperçu peut être demandé avant les autres images
             public bool LandReady, LandFailed, ClosedReady, LogoReady, LogoFailed;
             public bool TitleInImage; // vignette « Thumb » : le titre est déjà dessiné dans l'image
             public bool Veiled; // carte fermée : copie floue de l'image de l'épisode (Ui/Spoilers.cs)
@@ -114,6 +114,8 @@ namespace NativeAIO.Screens
         readonly List<Card> toRequest = new List<Card>(); // cartes dont les images restent à demander
         readonly List<Card> toShow = new List<Card>(); // cartes voisines dont les images restent à confier à la TV
         long openTexts;
+        readonly Queue<Card> previews = new Queue<Card>();
+        Card nextPreview;
         Card pendingTexts; // carte ouverte dont les textes restent à poser
         const int RequestsPerTick = 4;
         readonly Dictionary<string, Item> details = new Dictionary<string, Item>();
@@ -312,6 +314,9 @@ namespace NativeAIO.Screens
             gen++;
             foreach (RowView rv in built.Values) foreach (Card c in rv.Cards) c.Dead = true;
             builder?.Stop();
+            previewDelay?.Stop();
+            settle?.Stop();
+            horizontal?.Stop();
             detailsTimer?.Stop();
             Measure.Note = null;
         }
@@ -719,13 +724,12 @@ namespace NativeAIO.Screens
             inflight--;
             Guard("Fetch", () =>
             {
-                int from = row.Items.Count;
                 if (page?.Items != null) row.Items.AddRange(page.Items);
                 row.Total = page?.Items == null || page.Items.Length == 0 ? row.Items.Count : Math.Max(page.TotalRecordCount, row.Items.Count);
                 row.Fetched = true;
                 if (built.TryGetValue(index, out RowView rv))
                 {
-                    for (int i = from; i < row.Items.Count; i++) AddCard(row, rv, i);
+                    FillTrack(row, rv, row.Col);
                     ShowRowMessage(index);
                     if (index == focusRow && opened == null && lit == null && !onHero && rv.Cards.Count > 0) SetFocus(index, Math.Min(row.Col, rv.Cards.Count - 1));
                 }
@@ -842,11 +846,21 @@ namespace NativeAIO.Screens
             if (onHero && r == 0) rv.Title.PositionY = TitleY + Lift(row);
             SetRowTitle(rv, row);
             rv.Root.Add(rv.Track);
-            for (int i = 0; i < row.Items.Count; i++) AddCard(row, rv, i);
+            FillTrack(row, rv, row.Col);
             rowsView.Add(rv.Root);
             built[r] = rv;
             ShowRowMessage(r);
             return rv;
+        }
+
+        static int VisibleCards(Row row) => (1920 - Left + row.Slide - 1) / row.Slide;
+
+        // Construire les cartes visibles et une petite avance, puis prolonger la
+        // piste en naviguant. Les réponses du serveur restent entières dans Items.
+        void FillTrack(Row row, RowView rv, int col)
+        {
+            int end = Math.Min(row.Items.Count, col + VisibleCards(row) + (movingFast ? 0 : Near));
+            for (int i = rv.Cards.Count; i < end; i++) AddCard(row, rv, i);
         }
 
         void AddCard(Row row, RowView rv, int i)
@@ -866,7 +880,9 @@ namespace NativeAIO.Screens
                 Position = new Position(0, FrameY(row)),
                 Size = new Size(cw, ch),
                 BackgroundColor = Theme.Placeholder,
-                ClippingMode = ClippingModeType.ClipChildren,
+                // Les images ont déjà leurs coins arrondis. Le cadre suit les axes
+                // de l'écran, même lors du grossissement dans la bannière fixe.
+                ClippingMode = ClippingModeType.ClipToBoundingBox,
             }.Rounded(Radius(row));
             card.Pct = it.UserData?.Played == true ? 100 : Library.Progress(it);
             if (card.Pct > 0)
@@ -880,6 +896,7 @@ namespace NativeAIO.Screens
             card.Root.Add(card.Frame);
             rv.Track.Add(card.Root);
             rv.Cards.Add(card);
+            if (!OnTrack(row, i, row.Col)) card.Root.Opacity = 0;
             // Carte ajoutée après une carte ouverte : décalée comme les autres.
             if (opened != null && card.Row == openedRow && i > openedCol) card.Root.PositionX = i * row.Slide + (OW - cw);
 
@@ -932,22 +949,12 @@ namespace NativeAIO.Screens
         void EnsureOpenParts(Card card)
         {
             if (card.LandBox != null) return;
-            // Contour de la charte (comme Favoris) : plein, posé sous la carte arrondie.
-            card.Ring = Theme.FocusRing(OW, OH, Theme.RadiusLarge);
+            // Le contour creux évite deux aplats de la taille de l'aperçu.
+            card.Ring = Theme.HollowRing(OW, OH, Theme.RadiusLarge);
             card.Ring.Position = new Position(-Theme.RingOut, -Theme.RingOut);
             card.Ring.Hide();
             card.Root.Add(card.Ring);
             card.Ring.LowerToBottom();
-            // Pendant la bande-annonce, la carte est transparente et un contour plein cacherait
-            // la vidéo : contour en image, transparent au centre, dont le liseré remplit aussi les
-            // coins hors de l'arrondi et cache les coins carrés de la vidéo (tools/card_ring.py).
-            card.TrailerRing = new ImageView(Tizen.Applications.Application.Current.DirectoryInfo.Resource + "images/card_ring.png")
-            {
-                Position = new Position(-Theme.RingOut, -Theme.RingOut),
-                Size = new Size(OW + 2 * Theme.RingOut, OH + 2 * Theme.RingOut),
-            };
-            card.TrailerRing.Hide();
-            card.Root.Add(card.TrailerRing);
             card.LandBox = new View { Size = new Size(OW, OH) };
             card.LandBack = new View { Size = new Size(OW, OH), BackgroundColor = Theme.Placeholder }.Rounded(Theme.RadiusLarge);
             card.LandBox.Add(card.LandBack);
@@ -1014,12 +1021,20 @@ namespace NativeAIO.Screens
             MakeBadge(card);
             if (card.ClosedUrl != null)
                 ImageCache.Request(card.ClosedUrl, () => PosterPriority(card), path => Guard("Poster", () => OnPosterFile(card, path)));
-            if (card.LandUrl != null)
-                ImageCache.Request(card.LandUrl, () => LandPriority(card), path => Guard("Land", () => OnLandFile(card, path)));
+            RequestLandscape(card);
             if (card.LogoUrl != null)
                 ImageCache.Request(card.LogoUrl, () => LandPriority(card), path => Guard("Logo", () => OnLogoFile(card, path)));
             if (card.HeroUrl != null)
                 ImageCache.Request(card.HeroUrl, () => HeroPriority(card), _ => { });
+        }
+
+        // La même image peut être demandée pendant le déplacement, puis par la
+        // file normale avec l'affiche et le logo. Une seule demande par carte.
+        void RequestLandscape(Card card)
+        {
+            if (card.LandRequested || card.LandUrl == null) return;
+            card.LandRequested = true;
+            ImageCache.Request(card.LandUrl, () => LandPriority(card), path => Guard("Land", () => OnLandFile(card, path)));
         }
 
         // Images de la bannière qui suit la carte : la rangée regardée (8 cartes de chaque côté) et
@@ -1131,7 +1146,7 @@ namespace NativeAIO.Screens
             card.LandPath = path;
             // « Reprendre » : la carte fermée montre la même image en largeur.
             if (rows[card.Row].Wide && card.Closed == null && card.LandTry > 0) OnPosterFile(card, path);
-            if (card.Near) ShowLand(card);
+            if (card.Near || card == opened || card == nextPreview) ShowLand(card);
         }
 
         void OnLogoFile(Card card, string path)
@@ -1226,7 +1241,12 @@ namespace NativeAIO.Screens
             card.Logo.ResourceReady += (s, e) => Guard("Logo", () =>
             {
                 if (card.LogoReady || card.LogoFailed) return;
-                if (card.Logo.LoadingStatus == ImageView.LoadingStatusType.Ready) { card.LogoReady = true; logosShown++; }
+                if (card.Logo.LoadingStatus == ImageView.LoadingStatusType.Ready)
+                {
+                    card.LogoReady = true;
+                    logosShown++;
+                    if (card == opened) cardTitle.Hide();
+                }
                 else LogoFail(card, "logo " + System.IO.Path.GetExtension(card.LogoPath) + " ×");
             });
             card.LandBox.Add(card.Logo);
@@ -1259,15 +1279,24 @@ namespace NativeAIO.Screens
 
         static int Radius(Row row) => row.Wide ? Theme.RadiusLarge : Theme.RadiusSmall;
 
-        // Contour de la carte ouverte : plein, ou en image transparente au centre pendant que sa
-        // vidéo se voit ; aucun quand la barre latérale a le focus.
+        // Le contour de la vidéo masque aussi ses coins carrés. Pas de contour
+        // quand la barre latérale a le focus.
         void ShowRing(Card card)
         {
             if (card.Ring == null) return;
             bool on = card == opened && !side;
             bool video = on && trailerVisible && trailerCard == card;
             if (on && !video) card.Ring.Show(); else card.Ring.Hide();
-            if (video) card.TrailerRing.Show(); else card.TrailerRing.Hide();
+            if (video && card.TrailerRing == null)
+            {
+                card.TrailerRing = new ImageView(Tizen.Applications.Application.Current.DirectoryInfo.Resource + "images/card_ring.png")
+                {
+                    Position = new Position(-Theme.RingOut, -Theme.RingOut),
+                    Size = new Size(OW + 2 * Theme.RingOut, OH + 2 * Theme.RingOut),
+                };
+                card.Root.Add(card.TrailerRing);
+            }
+            if (video) card.TrailerRing.Show(); else card.TrailerRing?.Hide();
         }
 
         // Les rangées qui sortent de la zone de ±3 sont cachées puis détruites, celles
@@ -1297,18 +1326,52 @@ namespace NativeAIO.Screens
         // Un minuteur fait, un petit morceau par tour de boucle : détruire les rangées
         // sorties, demander les images des cartes (celles de la rangée regardée
         // d'abord), construire les rangées qui entrent dans la zone.
+        // Même en rafale, maintenir la fenêtre de rangées autour du focus. Sinon
+        // construire la rangée sur la touche suivante peut bloquer le fil principal.
+        bool DeferRequests => navigating && !follow;
+        bool HasWork => previews.Count > 0 || toDrop.Count > 0 || toBuild.Count > 0 ||
+            (!movingFast && (pendingTexts != null || toShow.Count > 0 || (!DeferRequests && BestRequest() >= 0)));
+
         void EnsureBuilder()
         {
-            if (builder != null || (pendingTexts == null && toDrop.Count == 0 && toBuild.Count == 0 && toRequest.Count == 0 && toShow.Count == 0)) return;
+            if (builder != null || !HasWork) return;
             builder = new Timer(1);
             builder.Tick += (s, e) =>
             {
-                BuildStep();
-                if (pendingTexts != null || toDrop.Count > 0 || toBuild.Count > 0 || toRequest.Count > 0 || toShow.Count > 0) return true;
+                if (previews.Count > 0)
+                {
+                    Card card = previews.Dequeue();
+                    if (!card.Dead) Guard("Preview", () =>
+                    {
+                        if (card.LandPath != null) ShowLand(card);
+                        else RequestLandscape(card);
+                    });
+                }
+                else if (movingFast)
+                {
+                    if (toBuild.Count > 0) BuildNextRow();
+                    else if (toDrop.Count > 0) DropRow();
+                }
+                else BuildStep();
+                if (HasWork) return true;
                 builder = null;
                 return false;
             };
             builder.Start();
+        }
+
+        void BuildNextRow()
+        {
+            int r = toBuild.Dequeue();
+            if (!built.ContainsKey(r) && Math.Abs(r - focusRow) <= BuildAround)
+                Guard("BuildRow", () => BuildRow(r));
+        }
+
+        void DropRow()
+        {
+            View v = toDrop.Dequeue();
+            v.Unparent();
+            v.Dispose();
         }
 
         void BuildStep()
@@ -1341,21 +1404,26 @@ namespace NativeAIO.Screens
             }
             if (toDrop.Count > 0)
             {
-                View v = toDrop.Dequeue();
-                v.Unparent();
-                v.Dispose();
+                DropRow();
+                return;
+            }
+            if (DeferRequests)
+            {
+                if (toBuild.Count > 0) BuildNextRow();
                 return;
             }
             int best = BestRequest();
             bool focusedRow = best >= 0 && PosterPriority(toRequest[best]) < 100;
             if (toBuild.Count > 0 && !focusedRow)
             {
-                int r = toBuild.Dequeue();
-                if (!built.ContainsKey(r) && Math.Abs(r - focusRow) <= BuildAround) Guard("BuildRow", () => BuildRow(r));
+                BuildNextRow();
                 return;
             }
             Guard("Images", () =>
             {
+                // Une image en cache peut appeler la TV immédiatement. Rendre la
+                // main après 4 ms de travail, même si le lot n'est pas terminé.
+                long start = guardClock.ElapsedMilliseconds;
                 for (int n = 0; n < RequestsPerTick; n++)
                 {
                     int i = BestRequest();
@@ -1363,6 +1431,7 @@ namespace NativeAIO.Screens
                     Card c = toRequest[i];
                     toRequest.RemoveAt(i);
                     RequestImages(c);
+                    if (guardClock.ElapsedMilliseconds - start >= 4) break;
                 }
             });
         }
@@ -1376,6 +1445,11 @@ namespace NativeAIO.Screens
             {
                 Card c = toRequest[i];
                 if (c.Dead) { toRequest.RemoveAt(i); if (best > i) best--; continue; }
+                // Après un long déplacement, ne pas décoder d'un coup toutes les
+                // cartes dépassées. Elles restent en attente pour le trajet retour.
+                Row row = rows[c.Row];
+                int offset = c.Col - row.Col;
+                if (offset < -RestNear || offset >= VisibleCards(row) + Near) continue;
                 int p = PosterPriority(c);
                 if (p <= bestPrio) { bestPrio = p; best = i; }
             }
@@ -1384,63 +1458,189 @@ namespace NativeAIO.Screens
 
         // ---- Focus et carte ouverte ----
 
-        void SetFocus(int r, int c)
+        // Pendant une rafale, traiter toutes les touches mais laisser les préparations
+        // (affiches, logo et textes) à la dernière carte. Une seule reprise.
+        bool navigating;
+        Timer settle, previewDelay;
+        bool movingFast;
+        bool sliding;
+
+        // Une carte de marge à droite suffit pendant le glissement.
+        static bool OnTrack(Row row, int i, int col) =>
+            i >= col && Left + (i - col - 1) * row.Slide < 1920;
+
+        void MoveFocus(int r, int c)
+        {
+            // Une première touche prépare la carte normalement, mais les autres
+            // téléchargements attendent de savoir si la touche est maintenue.
+            movingFast = navigating;
+            navigating = true;
+            if (settle == null)
+            {
+                settle = new Timer(RepeatMs);
+                settle.Tick += (s, e) =>
+                {
+                    bool prepare = movingFast || sliding;
+                    movingFast = navigating = sliding = false;
+                    previews.Clear();
+                    nextPreview = null;
+                    if (!Closed)
+                    {
+                        if (prepare && opened != null) Guard("CardRest", () => PrepareCard(opened));
+                        EnsureBuilder();
+                    }
+                    return false;
+                };
+            }
+            settle.Stop();
+            settle.Start();
+            int dr = r - focusRow;
+            sliding = !onHero && dr == 0;
+            SetFocus(r, c, sliding);
+            if (opened == null) return;
+
+            // Sur la même rangée, utiliser les aperçus prêts. Décoder à chaque
+            // touche ralentit le défilement. À la première pause, donner la priorité
+            // à l'image choisie avant la reprise des autres demandes.
+            if (sliding)
+            {
+                if (movingFast && (opened.Land != null || opened.LandFailed)) return;
+                if (!movingFast)
+                {
+                    QueuePreview(opened);
+                    EnsureBuilder();
+                }
+                if (previewDelay == null)
+                {
+                    previewDelay = new Timer(PreviewMs);
+                    previewDelay.Tick += (s, e) =>
+                    {
+                        if (!Closed && opened != null && sliding)
+                        {
+                            if (!movingFast)
+                            {
+                                sliding = false;
+                                Guard("CardRest", () => PrepareCard(opened));
+                            }
+                            else QueuePreview(opened);
+                            EnsureBuilder();
+                        }
+                        return false;
+                    };
+                }
+                previewDelay.Start();
+                return;
+            }
+            // En changeant de rangée, préparer la carte et une rangée d'avance.
+            QueuePreview(opened);
+            if (dr != 0 && built.TryGetValue(r + dr, out RowView next))
+            {
+                int col = rows[r + dr].Col;
+                if (col >= 0 && col < next.Cards.Count)
+                {
+                    nextPreview = next.Cards[col];
+                    QueuePreview(nextPreview);
+                }
+            }
+            EnsureBuilder();
+        }
+
+        void QueuePreview(Card card)
+        {
+            // Si le téléchargement est en cours, OnLandFile s'occupe du décodage.
+            if (card.Land != null || card.LandFailed) return;
+            if (card.LandPath != null || !card.LandRequested) previews.Enqueue(card);
+        }
+
+        void SetFocus(int r, int c, bool lateral = false)
         {
             long t0 = guardClock.ElapsedMilliseconds;
             focusRow = r;
             Row row = rows[r];
-            bool leaving = onHero;
             if (onHero) { onHero = false; hero?.Focus(false); hero?.Run(false); }
             // Bande-annonce de la bannière arrêtée par ce changement de carte : l'image reste
             // cachée jusqu'au titre suivant (sinon celle de la carte d'avant reparaissait).
             switching = follow;
-            CloseCard();
+            if (lateral) FillTrack(row, built[r], c);
+            int previous = lateral && openedRow == r ? openedCol : -1;
+            CloseCard(previous >= 0 ? c : -1);
             switching = false;
             long t1 = guardClock.ElapsedMilliseconds;
-            Sync();
+            if (!lateral) Sync();
             long t2 = guardClock.ElapsedMilliseconds;
             RowView rv = built[r];
-            var ease = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut);
-            vertical?.Stop();
-            vertical = new Animation(VerticalMs);
-            vertical.AnimateTo(rowsView, "PositionY", (float)(-r * RowH + (follow ? FollowTop : 0)), ease);
-            if (hero != null && !follow) vertical.AnimateTo(hero.Root, "PositionY", (float)(-Hero.Height - 24), ease);
-            if (leaving && built.TryGetValue(0, out RowView first)) PlaceTitle(first, 0, vertical, ease);
-            vertical.Play();
-            Pump();
+            // Une carte ouverte change de largeur dès la première touche. Aligner la
+            // piste et son contour dans la même image, sans glissement à interrompre
+            // à la touche suivante. En mode Suivre, les cartes restent fermées.
+            bool glide = lateral && follow && !movingFast;
+            var ease = !lateral || glide ? new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut) : null;
+            // Une touche latérale ne relance pas le défilement vertical. En rafale,
+            // garder les positions synchronisées dans la même mise à jour NUI.
+            if (!lateral)
+            {
+                vertical?.Stop();
+                float top = -r * RowH + (follow ? FollowTop : 0);
+                // La rangée 0 doit aussi remettre en place le titre sous la bannière.
+                if (movingFast && r > 0)
+                {
+                    vertical = null;
+                    rowsView.PositionY = top;
+                    if (hero != null && !follow) hero.Root.PositionY = -Hero.Height - 24;
+                }
+                else
+                {
+                    vertical = new Animation(movingFast ? 1 : VerticalMs);
+                    vertical.AnimateTo(rowsView, "PositionY", top, ease);
+                    if (hero != null && !follow) vertical.AnimateTo(hero.Root, "PositionY", (float)(-Hero.Height - 24), ease);
+                    if (built.TryGetValue(0, out RowView first)) PlaceTitle(first, 0, vertical, ease);
+                    vertical.Play();
+                }
+                Pump();
+            }
             long t3 = guardClock.ElapsedMilliseconds;
             if (lit != null && lit.Row != r) Unlight();
             if (rv.Cards.Count == 0) { hero?.Reveal(); return; }
             c = Math.Max(0, Math.Min(c, rv.Cards.Count - 1));
+            int from = row.Col;
             row.Col = c;
-            if (follow) Light(rv, c); else OpenCard(r, c);
+            if (follow) Light(rv, c); else OpenCard(r, c, previous);
             long t4 = guardClock.ElapsedMilliseconds;
             if (t4 - t0 >= 30)
                 Probe.Log("keyparts", $"fermer {t1 - t0}, rangées {t2 - t1}, pump {t3 - t2}, ouvrir {t4 - t3} (textes {openTexts}, reste {t4 - t3 - openTexts})");
             horizontal?.Stop();
-            horizontal = new Animation(HorizontalMs);
-            horizontal.AnimateTo(rv.Track, "PositionX", (float)(Left - c * row.Slide), ease);
+            float left = Left - c * row.Slide;
+            horizontal = glide ? new Animation(HorizontalMs) : null;
+            if (horizontal != null) horizontal.AnimateTo(rv.Track, "PositionX", left, ease);
+            else rv.Track.PositionX = left;
             // Les cartes avant la carte ouverte disparaissent en fondu pendant le glissement :
             // sinon la précédente reste visible dans la marge, sous la barre latérale. Les
             // voisines sont animées (depuis leur opacité affichée), les autres posées directement.
             for (int k = 0; k < rv.Cards.Count; k++)
             {
-                float want = k < c ? 0f : 1f;
-                if (Math.Abs(k - c) <= 1) horizontal.AnimateTo(rv.Cards[k].Root, "Opacity", want, ease);
+                // Éviter les écritures NUI sur les cartes dont la visibilité n'a pas changé.
+                bool visible = OnTrack(row, k, c);
+                if (lateral && visible == OnTrack(row, k, from) &&
+                    (!follow || (Math.Abs(k - c) > 1 && Math.Abs(k - from) > 1))) continue;
+                float want = visible ? 1f : 0f;
+                if (horizontal != null && Math.Abs(k - c) <= 1) horizontal.AnimateTo(rv.Cards[k].Root, "Opacity", want, ease);
                 else rv.Cards[k].Root.Opacity = want;
             }
-            horizontal.Play();
+            horizontal?.Play();
+            Probe.Log("focus", $"{r} {c}");
             // La suite du catalogue, quand on approche de la fin.
             if (row.View != null && !row.Fetching && row.Items.Count < row.Total && c >= row.Items.Count - MoreBefore) Fetch(r);
         }
 
-        void CloseCard()
+        void CloseCard(int next = -1)
         {
             StopTrailer();
             detailsTimer?.Stop();
             fade?.Stop();
             StopPulse();
             pendingTexts = null;
+            previewDelay?.Stop();
+            previews.Clear();
+            nextPreview = null;
             cardTitle.Hide();
             meta.Hide();
             overview.Opacity = 0;
@@ -1449,14 +1649,16 @@ namespace NativeAIO.Screens
             {
                 Row row = rows[openedRow];
                 opened.Ring.Hide();
-                opened.TrailerRing.Hide();
+                opened.TrailerRing?.Hide();
                 opened.LandBox.Hide();
                 opened.Closed?.Show();
                 opened.Frame.Position = new Position(0, FrameY(row));
                 opened.Frame.Size = new Size(row.CW, row.CH);
                 opened.Frame.Rounded(Radius(row));
                 PlaceProgress(opened, row.CW, row.CH, Radius(row));
-                for (int k = openedCol + 1; k < rv.Cards.Count; k++) rv.Cards[k].Root.PositionX = k * row.Slide;
+                // Sur la même rangée, les cartes au-delà des deux positions restent décalées.
+                int end = next < 0 ? rv.Cards.Count : next + 1;
+                for (int k = openedCol + 1; k < end; k++) rv.Cards[k].Root.PositionX = k * row.Slide;
             }
             opened = null;
             openedRow = -1;
@@ -1508,7 +1710,7 @@ namespace NativeAIO.Screens
             if (grows.Count > 8) grows.RemoveAt(0);
         }
 
-        void OpenCard(int r, int c)
+        void OpenCard(int r, int c, int previous)
         {
             Row row = rows[r];
             RowView rv = built[r];
@@ -1524,19 +1726,44 @@ namespace NativeAIO.Screens
             card.Closed?.Hide(); // sinon l'affiche se voit sous l'image en largeur pas encore arrivée
             card.LandBox.Show();
             ShowRing(card);
-            for (int k = c + 1; k < rv.Cards.Count; k++) rv.Cards[k].Root.PositionX = k * row.Slide + (OW - row.CW);
+            // Une rafale peut dépasser les images prêtes. Garder la sélection
+            // lisible sans décoder chaque vignette ni disposer les détails.
+            // Le titre suit le fond gris qui disparaît à l'arrivée de l'image.
+            if (sliding && movingFast && !row.Live && !card.LandReady && !card.LogoReady)
+            {
+                cardTitle.Unparent();
+                card.LandBack.Add(cardTitle);
+                cardTitle.Text = Library.Title(card.Item);
+                cardTitle.Show();
+            }
+            int end = previous < 0 ? rv.Cards.Count : previous + 1;
+            for (int k = c + 1; k < end; k++) rv.Cards[k].Root.PositionX = k * row.Slide + (OW - row.CW);
+            openedAt = Now;
+            // Une image arrivée pendant la rafale est déjà comptée par LandDone.
+            if (card.LandReady) landWait.Add(0);
+            openTexts = 0;
+            if (!movingFast && !sliding) PrepareCard(card);
+        }
+
+        // En rafale, ne préparer le fond, les voisins et les minuteurs que pour
+        // la dernière carte. La touche OK reste active dès le déplacement.
+        void PrepareCard(Card card)
+        {
+            int r = card.Row, c = card.Col;
+            RowView rv = built[r];
 
             ArtLayer.Hover(card.Item); // arrière-plan d'après l'image
             pendingTexts = card;
-            openTexts = 0;
             detailsTimer = new Timer(300);
             detailsTimer.Tick += (s, e) => { Guard("DetailsStart", () => ShowDetails(card)); return false; };
             detailsTimer.Start();
-            if (!side) ScheduleTrailer(card); // chaîne : son aperçu (ScheduleLive)
+            if (!side && Nav?.Top == this) ScheduleTrailer(card); // chaîne : son aperçu (ScheduleLive)
 
             // Cartes voisines : leur image en largeur et leur logo, déjà téléchargés ou en
             // cours, sont confiés à la TV pour être prêts à l'ouverture.
-            for (int k = Math.Max(0, c - Near); k <= Math.Min(rv.Cards.Count - 1, c + Near); k++)
+            // À l'arrêt, profiter de la pause pour préparer deux voisines de plus.
+            int ahead = navigating ? Near : RestNear;
+            for (int k = Math.Max(0, c - ahead); k <= Math.Min(rv.Cards.Count - 1, c + ahead); k++)
             {
                 Card near = rv.Cards[k];
                 // Arrière-plan d'après l'image des voisines immédiates : prêt quand on y passe.
@@ -1549,10 +1776,7 @@ namespace NativeAIO.Screens
             }
             EnsureBuilder();
 
-            // Ce que l'on voit en ouvrant : image déjà là, ou attente (fond qui pulse).
-            openedAt = Now;
-            if (card.LandReady) landWait.Add(0);
-            else if (!card.LandFailed) StartPulse(card.LandBack);
+            if (!card.LandReady && !card.LandFailed) StartPulse(card.LandBack);
             ImageCache.Pump();
         }
 
@@ -1579,10 +1803,11 @@ namespace NativeAIO.Screens
 
         void LandDone(Card card, bool ok)
         {
-            if (card.LandReady || card.LandFailed) return;
+            if (card.Dead || card.LandReady || card.LandFailed) return;
             if (ok)
             {
                 card.LandReady = true;
+                card.LandBack.Hide();
                 landShow.Add(Now - card.LandAt);
             }
             else card.LandFailed = true;
@@ -1734,6 +1959,7 @@ namespace NativeAIO.Screens
             Guard("TrailerLoad", () =>
             {
                 trailerCard = card;
+                if (follow) hero?.PrepareVideo();
                 Rectangle r = follow && hero != null ? hero.VideoRect : new Rectangle(Left, TrackY, OW, OH);
                 trailer.Load(urls, r.X, r.Y, r.Width, r.Height);
             });
@@ -1908,7 +2134,7 @@ namespace NativeAIO.Screens
                 if (card.Logo != null) card.Logo.Opacity = 1;
                 card.Frame.BackgroundColor = Theme.Placeholder;
                 ShowRing(card);
-                card.LandBack?.Show();
+                if (!card.LandReady) card.LandBack?.Show();
             }
             foreach (View h in hole) h.Hide();
             ArtLayer.Hole(null);
@@ -2027,7 +2253,7 @@ namespace NativeAIO.Screens
                     case "Left": if (!hero.Left()) App.Current.ToSidebar(); return true;
                     case "Right": if (!hero.Right()) Ignored(); return true;
                     case "Up": Ignored(); return true;
-                    case "Down": SetFocus(0, rows[0].Col); return true;
+                    case "Down": MoveFocus(0, rows[0].Col); return true;
                     case "Return":
                     case "KP_Enter":
                         if (hero.Count > 0) hero.Activate(); else Ignored();
@@ -2037,14 +2263,14 @@ namespace NativeAIO.Screens
             }
             switch (key)
             {
-                case "Left": if (c > 0) SetFocus(r, c - 1); else App.Current.ToSidebar(); return true;
-                case "Right": if (c < count - 1) SetFocus(r, c + 1); else Ignored(); return true;
+                case "Left": if (c > 0) MoveFocus(r, c - 1); else App.Current.ToSidebar(); return true;
+                case "Right": if (c < count - 1) MoveFocus(r, c + 1); else Ignored(); return true;
                 case "Up":
-                    if (r > 0) SetFocus(r - 1, rows[r - 1].Col);
+                    if (r > 0) MoveFocus(r - 1, rows[r - 1].Col);
                     else if (hero != null && hero.Count > 0 && !follow) FocusHero();
                     else Ignored();
                     return true;
-                case "Down": if (r < rows.Count - 1) SetFocus(r + 1, rows[r + 1].Col); else Ignored(); return true;
+                case "Down": if (r < rows.Count - 1) MoveFocus(r + 1, rows[r + 1].Col); else Ignored(); return true;
                 case "Return":
                 case "KP_Enter":
                     // Catalogue en panne : OK le redemande. Sinon, appui court ou long sur la carte (Press).
@@ -2065,13 +2291,16 @@ namespace NativeAIO.Screens
         {
             gen++;
             refreshing = false;
+            settle?.Stop();
+            movingFast = navigating = sliding = false;
+            horizontal?.Stop();
             CloseCard();
             builder?.Stop();
             builder = null;
             toBuild.Clear();
             toRequest.Clear();
             toShow.Clear();
-            while (toDrop.Count > 0) { View d = toDrop.Dequeue(); d.Unparent(); d.Dispose(); }
+            while (toDrop.Count > 0) DropRow();
             foreach (RowView rv in built.Values)
             {
                 rv.SkeletonPulse?.Stop();

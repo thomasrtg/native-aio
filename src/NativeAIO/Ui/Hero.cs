@@ -447,8 +447,8 @@ namespace NativeAIO.Ui
         // 1. appui : la carte d'avant est abandonnée (bande-annonce, préparations) ;
         // 2. 0,3 s de repos : seul ce titre se prépare (textes, logo, image, arrière-plan) ;
         // 3. tout prêt : l'ancien sort, le nouveau entre ;
-        // 4. titre complet (image affichée) : voile de la bande-annonce, puis cartes voisines ;
-        // 5. bande-annonce minutée à partir d'ici (Complete), montrée après l'image et le voile.
+        // 4. titre complet (image affichée) : préparer les cartes voisines ;
+        // 5. si une bande-annonce existe, préparer son voile au chargement, avant la lecture.
 
         bool imageShown, completeFired;
         public Action<Item> Complete; // le titre montré est complet : sa bande-annonce peut se préparer
@@ -461,15 +461,10 @@ namespace NativeAIO.Ui
             if (!entered || !imageShown || completeFired || closed) return;
             completeFired = true;
             if (!Following) { ArmRest(); return; }
-            int s = step;
             Probe.Log("hero", $"titre complet {Environment.TickCount - appliedAt} ms après le changement");
-            PrepareVideo();
-            OnVeil(ok =>
-            {
-                if (closed || s != step) return;
-                foreach (Item n in neighbours) if (n != null && n.Id != Current?.Id) Prepare(n);
-                ImageCache.Pump();
-            }, 1000);
+            // Un titre sans bande-annonce n'a pas besoin de masque vidéo.
+            foreach (Item n in neighbours) if (n != null && n.Id != Current?.Id) Prepare(n);
+            ImageCache.Pump();
             Complete?.Invoke(front.Item);
         }
 
@@ -1169,6 +1164,8 @@ namespace NativeAIO.Ui
             if (masks.TryGetValue(key, out string known) && File.Exists(known)) return known;
             const int W = 384, MH = 216;
             Rectangle r = VideoRect;
+            // Lire les propriétés NUI une seule fois, hors de la boucle des 82 944 pixels.
+            float left = r.X, top = r.Y, width = r.Width, height = r.Height;
             var px = new byte[W * MH * 4];
             for (int y = 0; y < MH; y++)
             {
@@ -1176,7 +1173,7 @@ namespace NativeAIO.Ui
                 for (int x = 0; x < W; x++)
                 {
                     float sx = (x + 0.5f) / W * 1920;
-                    float a = sx < r.X || sx >= r.X + r.Width || sy >= r.Y + r.Height ? 1 : 1 - VideoSeen(sx - r.X, sy - r.Y, r.Width, r.Height);
+                    float a = sx < left || sx >= left + width || sy >= top + height ? 1 : 1 - VideoSeen(sx - left, sy - top, width, height);
                     int o = (y * W + x) * 4;
                     px[o] = px[o + 1] = px[o + 2] = 255;
                     px[o + 3] = Byte(a);
