@@ -249,7 +249,8 @@ namespace NativeAIO.Core
     // répliques, puis suivi des répliques autour de la position tant que la lecture continue.
     class SubtitleSync
     {
-        const int MinLines = 30, MinSpanMs = 60000, WindowLines = 100, GiveUpLines = 150, EveryLines = 10, SureLines = 60;
+        const int MinLines = 30, WindowLines = 100, GiveUpLines = 150, EveryLines = 10;
+        internal const int MinSpanMs = 60000, SureLines = 60;
         const int AgreeMs = 300, NudgeMs = 150;
 
         readonly Dictionary<string, Span> heard = new Dictionary<string, Span>();

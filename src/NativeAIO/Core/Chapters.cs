@@ -4,8 +4,7 @@
 // sinon durée des chapitres seulement numérotés (génériques d'anime).
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Net.Http;
+using static NativeAIO.Core.Matroska;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -28,22 +27,31 @@ namespace NativeAIO.Core
 
     static class Chapters
     {
-        const int Chunk = 64 * 1024; // moins de 85 Ko : pas de ramasse-miettes complet (LECONS.md)
-        const uint EbmlId = 0x1A45DFA3, SegmentId = 0x18538067, SeekHeadId = 0x114D9B74, SeekId = 0x4DBB,
-            SeekIdId = 0x53AB, SeekPosId = 0x53AC, ChaptersId = 0x1043A770, EditionId = 0x45B9, AtomId = 0xB6,
-            StartId = 0x91, HiddenId = 0x98, DisplayId = 0x80, StringId = 0x85, ClusterId = 0x1F43B675;
-
-        static readonly HttpClient Http = Link.NewClient(20); // connexions non gardées indéfiniment
-
         // ---- Lecture ----
 
-        // Chapitres du fichier (vide si ce n'est pas un MKV ou s'il n'en a pas). Deux lectures
+        // Chapitres du fichier (vide si ce n'est pas un MKV ou s'il n'en a pas). Pour les chapitres, deux lectures
         // de 64 Ko au plus : le début du fichier, puis l'endroit indiqué par l'index (SeekHead)
         // si les chapitres n'y sont pas. Lu avant d'ouvrir le lecteur, pour ne jamais avoir deux
         // connexions au même lien. L'adresse contient des clés : jamais dans un message.
-        public static async Task<List<Chapter>> Read(string url, CancellationToken cancel)
+        public static async Task<List<Chapter>> Read(string url, CancellationToken cancel, PgsIndex pictures = null)
         {
             byte[] head = await Range(url, 0, cancel);
+            List<Chapter> chapters = await ReadChapters(url, head, cancel);
+            // Même en-tête et même délai maximal. L’index facultatif ne doit jamais
+            // faire perdre les chapitres ni ouvrir une connexion pendant la lecture.
+            if (pictures != null && !cancel.IsCancellationRequested)
+            {
+                try { await pictures.Read(url, head, cancel); }
+                catch (OperationCanceledException) { }
+                catch (System.Net.Http.HttpRequestException) { }
+                catch (System.IO.IOException) { }
+                catch (System.IO.InvalidDataException) { }
+            }
+            return chapters;
+        }
+
+        static async Task<List<Chapter>> ReadChapters(string url, byte[] head, CancellationToken cancel)
+        {
             if (head.Length < 4 || U(head, 0, 4) != EbmlId) return new List<Chapter>();
             int p = 0;
             Element ebml = Next(head, ref p);
@@ -61,7 +69,7 @@ namespace NativeAIO.Core
                 long end = e.Data + e.Size;
                 if (e.Id == ChaptersId && end <= head.Length) return Parse(head, e.Data, (int)end);
                 if (e.Id == ChaptersId) { chaptersAt = e.Start; break; }
-                if (e.Id == SeekHeadId && end <= head.Length) chaptersAt = SeekTo(head, e.Data, (int)end, segStart);
+                if (e.Id == SeekHeadId && end <= head.Length) chaptersAt = SeekTo(head, e.Data, (int)end, segStart, ChaptersId);
                 if (e.Unknown) break;
                 p = (int)Math.Min(end, int.MaxValue);
             }
@@ -71,99 +79,6 @@ namespace NativeAIO.Core
             Element c = Next(more, ref q);
             if (c == null || c.Id != ChaptersId) return new List<Chapter>();
             return Parse(more, c.Data, (int)Math.Min(more.Length, c.Data + c.Size));
-        }
-
-        // 64 Ko à partir de « from » ; si le serveur ignore la demande de plage, le début du flux
-        // est lu puis la connexion fermée.
-        static async Task<byte[]> Range(string url, long from, CancellationToken cancel)
-        {
-            var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(from, from + Chunk - 1);
-            using (HttpResponseMessage res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancel))
-            {
-                if (!res.IsSuccessStatusCode) throw new HttpRequestException("HTTP " + (int)res.StatusCode);
-                if (from > 0 && res.StatusCode != System.Net.HttpStatusCode.PartialContent) throw new HttpRequestException("plage refusée");
-                using (Stream s = await res.Content.ReadAsStreamAsync())
-                {
-                    var buf = new byte[Chunk];
-                    int n = 0, got;
-                    while (n < Chunk && (got = await s.ReadAsync(buf, n, Chunk - n, cancel)) > 0) n += got;
-                    if (n == Chunk) return buf;
-                    var r = new byte[n];
-                    Array.Copy(buf, r, n);
-                    return r;
-                }
-            }
-        }
-
-        class Element
-        {
-            public uint Id;
-            public long Size;
-            public int Start, Data;
-            public bool Unknown;
-        }
-
-        // Élément EBML à la position p (identifiant, taille, début des données) ; null si coupé.
-        static Element Next(byte[] d, ref int p)
-        {
-            int start = p;
-            if (!VInt(d, ref p, true, out ulong id, out _)) return null;
-            if (!VInt(d, ref p, false, out ulong size, out bool unknown)) return null;
-            return new Element { Id = (uint)id, Size = unknown ? long.MaxValue / 2 : (long)size, Start = start, Data = p, Unknown = unknown };
-        }
-
-        static bool VInt(byte[] d, ref int p, bool keepMarker, out ulong v, out bool allOnes)
-        {
-            v = 0;
-            allOnes = false;
-            if (p >= d.Length) return false;
-            byte b = d[p];
-            int len = 1;
-            byte mask = 0x80;
-            while (len <= 8 && (b & mask) == 0) { mask >>= 1; len++; }
-            if (len > 8 || p + len > d.Length) return false;
-            v = keepMarker ? b : (ulong)(b & (mask - 1));
-            bool ones = (b & (mask - 1)) == mask - 1;
-            for (int i = 1; i < len; i++) { v = (v << 8) | d[p + i]; ones &= d[p + i] == 0xFF; }
-            allOnes = !keepMarker && ones;
-            p += len;
-            return true;
-        }
-
-        static ulong U(byte[] d, int p, int n)
-        {
-            ulong v = 0;
-            for (int i = 0; i < n && p + i < d.Length; i++) v = (v << 8) | d[p + i];
-            return v;
-        }
-
-        // Position des chapitres d'après l'index du début du fichier, -1 si absente.
-        static long SeekTo(byte[] d, int p, int end, long segStart)
-        {
-            while (p < end)
-            {
-                Element seek = Next(d, ref p);
-                if (seek == null) return -1;
-                int sEnd = (int)Math.Min(end, seek.Data + seek.Size);
-                if (seek.Id == SeekId)
-                {
-                    ulong id = 0, pos = 0;
-                    bool has = false;
-                    int q = seek.Data;
-                    while (q < sEnd)
-                    {
-                        Element e = Next(d, ref q);
-                        if (e == null) break;
-                        if (e.Id == SeekIdId) id = U(d, e.Data, (int)Math.Min(8, e.Size));
-                        if (e.Id == SeekPosId) { pos = U(d, e.Data, (int)Math.Min(8, e.Size)); has = true; }
-                        q = (int)Math.Min(sEnd, e.Data + e.Size);
-                    }
-                    if (id == ChaptersId && has) return segStart + (long)pos;
-                }
-                p = sEnd;
-            }
-            return -1;
         }
 
         // Première édition : chapitres dans l'ordre, sans les chapitres cachés ni les sous-chapitres.
