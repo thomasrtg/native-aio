@@ -10,6 +10,7 @@
 // Les cartes sont créées au tour de boucle suivant, une à la fois, autour du focus.
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Tizen.NUI;
 using Tizen.NUI.BaseComponents;
 using NativeAIO.Core;
@@ -34,6 +35,9 @@ namespace NativeAIO.Ui
             public Source Source;
             public bool Notice;
             public View Box, Round;
+            public View Badges;
+            public TextLabel Name, Info;
+            public int BaseHeight, BadgeSpace;
             public ImageView Play;
             public int Y, H;
             public bool Shown = true;
@@ -47,6 +51,11 @@ namespace NativeAIO.Ui
         readonly Guarded guard;
         readonly Func<bool> closed;
         readonly List<Row> rows = new List<Row>();
+        Source[] all;
+        Dictionary<Source, List<VersionBadge>> badges;
+        VersionBadgeStrip badgeStrip;
+        string badgeSettings;
+        int badgeRequest;
         int built, focus = -1, scroll;
         Timer builder; // gardé dans un champ, sinon il s'arrête
         Animation scrollAnim, barAnim; // gardées dans des champs
@@ -138,6 +147,54 @@ namespace NativeAIO.Ui
             }
             for (int i = 0; i < rows.Count; i++) if (!rows[i].Notice) { focus = i; break; }
             for (int i = 0; i < rows.Count; i++) if (!rows[i].Notice && rows[i].Source == Current) { focus = i; break; }
+            if (Versions == 0) return;
+            all = sources;
+            Prefs.Changed += LoadBadges;
+            LoadBadges();
+        }
+
+        // Une synchronisation du profil ou un pack lié peut finir après l'ouverture.
+        // Conserver les cartes et le focus.
+        async void LoadBadges()
+        {
+            string raw = Prefs.VersionBadges;
+            if (raw == badgeSettings || closed()) return;
+            badgeSettings = raw;
+            int request = ++badgeRequest;
+            Source[] sources = all;
+            Dictionary<Source,List<VersionBadge>> result;
+            try { result = await Task.Run(() => VersionBadge.Read(raw, sources, VersionRules.Fetch)); }
+            catch (Exception) { return; }
+            if (request != badgeRequest || closed()) return;
+            guard.Run("VersionBadges", () =>
+            {
+                badges = result;
+                badgeStrip = result.Count > 0 ? new VersionBadgeStrip(result.Values, textW < 700) : null;
+                bool moved = false;
+                for (int i = 0; i < built; i++)
+                {
+                    Row r = rows[i];
+                    if (moved)
+                    {
+                        r.Y = rows[i - 1].Y + rows[i - 1].H + Gap;
+                        r.Box.PositionY = r.Y;
+                    }
+                    if (!r.Notice)
+                    {
+                        RemoveBadges(r);
+                        int height = MeasureBadges(r);
+                        if (height != r.H)
+                        {
+                            r.H = height;
+                            r.Box.SizeHeight = height;
+                            moved = true;
+                        }
+                    }
+                    if (moved) Arrange(i, false);
+                }
+                if (moved && focus >= 0) SetFocus(focus);
+                EnsureBuilder();
+            });
         }
 
         // Liste vidée (« Rechercher à nouveau »).
@@ -147,6 +204,7 @@ namespace NativeAIO.Ui
             foreach (Row r in rows)
             {
                 r.Fade?.Stop();
+                r.Badges = null;
                 if (r.Box != null) { r.Box.Unparent(); r.Box.Dispose(); }
             }
             rows.Clear();
@@ -162,6 +220,12 @@ namespace NativeAIO.Ui
 
         public void Stop()
         {
+            Prefs.Changed -= LoadBadges;
+            badgeRequest++;
+            badgeSettings = null;
+            badges = null;
+            badgeStrip = null;
+            all = null;
             builder?.Stop();
             builder = null;
         }
@@ -219,7 +283,12 @@ namespace NativeAIO.Ui
                 bool more = false;
                 guard.Run("BuildRow", () =>
                 {
-                    if (closed() || built >= rows.Count || built > Math.Max(focus, 0) + Ahead) return;
+                    if (closed()) return;
+                    if (built >= rows.Count || built > Math.Max(focus, 0) + Ahead)
+                    {
+                        more = DrawNextStrip();
+                        return;
+                    }
                     BuildRow();
                     more = true;
                 });
@@ -272,15 +341,63 @@ namespace NativeAIO.Ui
                 h += BadgeH + 6;
             }
             int nameH = Lines(name, namePer) * NameLine;
-            r.Box.Add(new TextLabel { Position = new Position(textX, h), Size = new Size(textW, nameH), PointSize = Theme.SizeBody, MultiLine = true, TextColor = Color.White, FontStyle = Theme.SemiBold(), Text = name });
+            r.Name = new TextLabel { Position = new Position(textX, h), Size = new Size(textW, nameH), PointSize = Theme.SizeBody, MultiLine = true, TextColor = Color.White, FontStyle = Theme.SemiBold(), Text = name };
+            r.Box.Add(r.Name);
             h += nameH;
             if (!string.IsNullOrEmpty(desc))
             {
                 h += 4;
-                r.Box.Add(new TextLabel { Position = new Position(textX, h), Size = new Size(textW, Lines(desc, infoPer) * InfoLine), PointSize = Theme.SizeInfo, MultiLine = true, TextColor = Theme.Soft, Text = desc });
+                r.Info = new TextLabel { Position = new Position(textX, h), Size = new Size(textW, Lines(desc, infoPer) * InfoLine), PointSize = Theme.SizeInfo, MultiLine = true, TextColor = Theme.Soft, Text = desc };
+                r.Box.Add(r.Info);
                 h += Lines(desc, infoPer) * InfoLine;
             }
-            return Math.Max(h, In + Circle) + In;
+            r.BaseHeight = Math.Max(h, In + Circle) + In;
+            return MeasureBadges(r);
+        }
+
+        static void RemoveBadges(Row r)
+        {
+            if (r.Badges != null)
+            {
+                var previous = r.Badges;
+                r.Badges = null;
+                previous.Unparent();
+                previous.Dispose();
+            }
+        }
+
+        int MeasureBadges(Row r)
+        {
+            if (badges == null || !badges.TryGetValue(r.Source, out var matches)) return r.BaseHeight;
+            r.BadgeSpace = 0;
+            if (textW >= 700 && r.Source != Current)
+            {
+                float text = Math.Max(r.Name.NaturalSize.X, r.Info?.NaturalSize.X ?? 0);
+                if (text > 0) r.BadgeSpace = textW - (int)Math.Ceiling(text);
+            }
+            return r.BaseHeight + badgeStrip.Layout(matches, textW, r.BadgeSpace);
+        }
+
+        // Une seule bande par tour, une fois le déplacement terminé. Au retour dans le
+        // lecteur la sélection peut être à des centaines de lignes du début.
+        bool DrawNextStrip()
+        {
+            if (badgeStrip == null) return false;
+            for (int i = 0; i < built; i++)
+            {
+                Row r = rows[i];
+                if (!r.Shown || r.Y + r.H <= scroll || r.Badges != null || r.Notice ||
+                    !badges.TryGetValue(r.Source, out var matches)) continue;
+                var strip = r.Badges = new View();
+                int request = badgeRequest;
+                badgeStrip.Layout(matches, textW, r.BadgeSpace, strip, r.BaseHeight - 2 * In,
+                    () => request == badgeRequest && r.Badges == strip && !closed());
+                strip.PositionX += textX;
+                strip.PositionY += In;
+                r.Box.Add(strip);
+                return true;
+            }
+            return false;
         }
 
         // Message d'un addon : icône grise de son type, nom, texte gris ; erreur en jaune (charte).
@@ -354,6 +471,7 @@ namespace NativeAIO.Ui
         {
             Row r = rows[k];
             int top = r.Y - scroll;
+            if (r.Badges != null && (top < -listH || top > 2 * listH)) RemoveBadges(r);
             bool shown = top >= -(listTop - panelTop) && top + r.H <= listH;
             bool leaving = !shown && r.Fade != null; // encore en train de s'effacer : nouveau trajet
             if (shown == r.Shown && !leaving) return;

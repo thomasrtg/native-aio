@@ -53,6 +53,9 @@ namespace NativeAIO.Core
         // Lecture
         public static bool AutoPlayFirst { get => Flag("autoPlayFirst", false); set => SetFlag("autoPlayFirst", value, false); }
         public static bool PreloadVersions { get => Flag("preloadVersions", false); set => SetFlag("preloadVersions", value, false); }
+        // Réglage partagé en lecture seule. Ne jamais le recopier dans le profil sur le serveur.
+        static string sharedBadges;
+        public static string VersionBadges => VersionBadge.Setting(Raw("versionBadges"), sharedBadges);
         // Épisode suivant
         public static bool NextAuto { get => ConfigFlag("EnableNextEpisodeAutoPlay"); set => SetConfig("EnableNextEpisodeAutoPlay", value); }
         public static bool NextFallbackFirst { get => Flag("nextFallbackFirst", true); set => SetFlag("nextFallbackFirst", value, true); }
@@ -705,6 +708,7 @@ namespace NativeAIO.Core
             pendingWeb.Clear();
             pendingConfig.Clear();
             web = new Dictionary<string, string>();
+            sharedBadges = null;
             config = new Dictionary<string, object>();
             shows = new Dictionary<string, string>();
             if (userId != null) LoadLocal();
@@ -727,8 +731,24 @@ namespace NativeAIO.Core
                 // Choix par série : un échec ne doit pas empêcher de relire le reste.
                 byte[] tb = null;
                 try { tb = await TracksBytes(api, u); } catch (Exception) { }
-                var (w, c, s) = await Task.Run(() => (WebOf(JsonTree.Parse(wb)), ConfigOf(JsonTree.Parse(mb)), tb == null ? null : ShowsOf(JsonTree.Parse(tb))));
+                var (w, me, s) = await Task.Run(() => (WebOf(JsonTree.Parse(wb)), JsonTree.Parse(mb), tb == null ? null : ShowsOf(JsonTree.Parse(tb))));
+                var c = ConfigOf(me);
                 if (g != gen) return;
+                string inherited = null;
+                if (!w.ContainsKey("versionBadges") && me is Dictionary<string, object> account &&
+                    account.TryGetValue("aiostreams", out object ext) && ext is Dictionary<string, object> aio &&
+                    aio.TryGetValue("everyone", out object id) && id is string shared && shared.Length > 0 && shared != u)
+                {
+                    try
+                    {
+                        byte[] bytes = await WebBytes(api, shared);
+                        var defaults = await Task.Run(() => WebOf(JsonTree.Parse(bytes), true));
+                        defaults.TryGetValue("versionBadges", out inherited);
+                    }
+                    catch (Exception) { inherited = sharedBadges; } // Conserver la copie locale si indisponible.
+                    if (g != gen) return;
+                }
+                sharedBadges = inherited;
                 if (s != null) shows = s;
                 foreach (var kv in pendingWeb) { if (kv.Value.Length == 0) w.Remove(kv.Key); else w[kv.Key] = kv.Value; }
                 web = w;
@@ -756,11 +776,11 @@ namespace NativeAIO.Core
 
         // Préférences du web : seulement si elles ont été enregistrées (marque « saved »), sinon
         // le serveur peut y avoir mis ses propres valeurs. Clés vides retirées.
-        static Dictionary<string, string> WebOf(object tree)
+        static Dictionary<string, string> WebOf(object tree, bool shared = false)
         {
             var w = new Dictionary<string, string>();
             if (tree is Dictionary<string, object> d && d.TryGetValue("CustomPrefs", out object o) && o is Dictionary<string, object> cp
-                && cp.TryGetValue(SavedMark, out object mark) && mark is string m && m.Length > 0)
+                && (shared || (cp.TryGetValue(SavedMark, out object mark) && mark is string m && m.Length > 0)))
                 foreach (var kv in cp)
                     if (kv.Key != SavedMark && kv.Value is string s && s.Length > 0) w[kv.Key] = s;
             return w;
@@ -772,6 +792,7 @@ namespace NativeAIO.Core
         // ---- Copie sur la TV ----
 
         static string WebKey(string u) => "prefs.web." + u;
+        static string BadgesKey(string u) => "prefs.sharedBadges." + u;
         static string ConfigKey(string u) => "prefs.config." + u;
         static string TracksKey(string u) => "prefs.tracks." + u;
 
@@ -793,6 +814,7 @@ namespace NativeAIO.Core
                     config = c;
                 if (Preference.Contains(TracksKey(user)) && JsonTree.Parse(Preference.Get<string>(TracksKey(user))) is Dictionary<string, object> t)
                     foreach (var kv in t) if (kv.Value is string s && s.Contains("|")) shows[kv.Key] = s;
+                if (Preference.Contains(BadgesKey(user))) sharedBadges = Preference.Get<string>(BadgesKey(user));
             }
             catch (Exception) { }
         }
@@ -812,7 +834,8 @@ namespace NativeAIO.Core
             var t = new Dictionary<string, object>();
             foreach (var kv in shows) t[kv.Key] = kv.Value;
             string tt = JsonTree.Write(t);
-            Save(() => { Preference.Set(WebKey(u), wt); Preference.Set(ConfigKey(u), ct); Preference.Set(TracksKey(u), tt); });
+            string bt = sharedBadges ?? "";
+            Save(() => { Preference.Set(WebKey(u), wt); Preference.Set(ConfigKey(u), ct); Preference.Set(TracksKey(u), tt); Preference.Set(BadgesKey(u), bt); });
         }
 
         // Hors du fil d'interface (voir LECONS.md : jusqu'à 75 ms par écriture), dans l'ordre.

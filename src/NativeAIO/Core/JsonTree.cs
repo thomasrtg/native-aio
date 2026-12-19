@@ -47,13 +47,14 @@ namespace NativeAIO.Core
             while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++;
         }
 
-        static object Value(string s, ref int i)
+        static object Value(string s, ref int i, int depth = 0)
         {
+            if (depth > 64) throw new FormatException("JSON : imbrication excessive");
             Space(s, ref i);
             if (i >= s.Length) throw new FormatException("JSON : fin inattendue");
             char c = s[i];
-            if (c == '{') return Obj(s, ref i);
-            if (c == '[') return Arr(s, ref i);
+            if (c == '{') return Obj(s, ref i, depth + 1);
+            if (c == '[') return Arr(s, ref i, depth + 1);
             if (c == '"') return Str(s, ref i);
             if (Word(s, ref i, "true")) return true;
             if (Word(s, ref i, "false")) return false;
@@ -71,7 +72,7 @@ namespace NativeAIO.Core
             return true;
         }
 
-        static Dictionary<string, object> Obj(string s, ref int i)
+        static Dictionary<string, object> Obj(string s, ref int i, int depth)
         {
             var d = new Dictionary<string, object>();
             i++; // {
@@ -85,7 +86,7 @@ namespace NativeAIO.Core
                 Space(s, ref i);
                 if (i >= s.Length || s[i] != ':') throw new FormatException("JSON : « : » attendu à " + i);
                 i++;
-                d[k] = Value(s, ref i);
+                d[k] = Value(s, ref i, depth);
                 Space(s, ref i);
                 if (i < s.Length && s[i] == ',') { i++; continue; }
                 if (i < s.Length && s[i] == '}') { i++; return d; }
@@ -93,7 +94,7 @@ namespace NativeAIO.Core
             }
         }
 
-        static List<object> Arr(string s, ref int i)
+        static List<object> Arr(string s, ref int i, int depth)
         {
             var l = new List<object>();
             i++; // [
@@ -101,7 +102,7 @@ namespace NativeAIO.Core
             if (i < s.Length && s[i] == ']') { i++; return l; }
             while (true)
             {
-                l.Add(Value(s, ref i));
+                l.Add(Value(s, ref i, depth));
                 Space(s, ref i);
                 if (i < s.Length && s[i] == ',') { i++; continue; }
                 if (i < s.Length && s[i] == ']') { i++; return l; }
