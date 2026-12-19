@@ -1,5 +1,5 @@
 // Accueil en « open card », repris du POC dotnet et de la version web (pages/home.tsx) :
-// - une rangée par écran : « Reprendre » (cartes en largeur), puis une rangée par catalogue ;
+// - plusieurs rangées à l’écran : « Reprendre » (cartes en largeur), puis une rangée par catalogue ;
 // - la carte choisie s'ouvre sur son image en largeur, avec le logo ou le titre,
 //   la ligne d'informations, puis le résumé après 300 ms ;
 // - seules les rangées à ±3 de la rangée choisie existent, construites une par tour
@@ -35,18 +35,18 @@ namespace NativeAIO.Screens
 {
     class HomeScreen : Screen
     {
-        // Carte ouverte à sa place d'avant le module 14, à peu près au milieu de l'écran (l'auteur :
-        // pas remontée ; la bande du haut reviendra à la bannière à la une, module 14b). Titre de
-        // la rangée juste au-dessus, à 12 px du contour.
-        const int Left = Theme.Margin, RowH = 1080, TrackY = 234, TitleH = 60, TitleY = TrackY - TitleH - 12, Gap = Theme.TileGap;
-        const int PW = 288, PH = 432, WW = 528, WH = 297, OW = 883, OH = 497, Bottom = 464;
-        const int BuildAround = 3, Near = 2, PageSize = 20, MoreBefore = 6, Parallel = 3, LogoW = 360, LogoH = 130;
-        const int DetailsW = OW, OverviewLines = 5, Skeletons = 6;
-        const int LiveLogoW = 480, LiveLogoH = 240; // grand logo d'une chaîne sur la carte ouverte
-        // Textes sous la carte ouverte : 22 et 20 pt, exception à la charte (choix de l'auteur,
-        // lisibilité de loin). Titre écrit à la place d'un logo absent : 48 pt (charte).
-        const float MetaSize = 22, OverviewSize = 20;
-        // Titres de rangées 50 % plus grands que la charte (22 et 15 pt), demande de l'auteur.
+        // Taille des cartes fermées du web sur un écran 1920 × 1080. Une rangée laisse la place
+        // au titre, à l'aperçu élargi et aux deux lignes de résumé, puis à la rangée suivante.
+        const int Left = Theme.Margin, CatalogueH = 440, TrackY = 110, Gap = 16;
+        const int PW = 184, PH = 276, WW = 336, WH = 189, OW = 512, OH = 288;
+        const int BuildAround = 3, Near = 2, PageSize = 20, MoreBefore = 6, Parallel = 3, LogoW = 256, LogoH = 96;
+        const int DetailsW = 880, OverviewLines = 2;
+        const int LiveLogoW = 384, LiveLogoH = 192;
+        const float MetaSize = 20, OverviewSize = 18;
+        // La bannière fixe garde les titres et la hauteur de rangée d'origine.
+        int RowH => follow ? 1080 : CatalogueH;
+        int TitleH => follow ? 60 : 32;
+        int TitleY => TrackY - TitleH - 12;
         const float RowTitleSize = 33, RowSubSize = 23;
         const int VerticalMs = 350, HorizontalMs = 250;
         // Bannière à la une (module 14b) : quand elle a le focus, la première rangée descend juste
@@ -56,7 +56,7 @@ namespace NativeAIO.Screens
         // « Suit la carte sélectionnée » et « dans le coin » (étape 2) : la bannière reste en haut et
         // montre la carte regardée ; pas de carte ouverte (elle ne tient pas sous la bannière), les
         // cartes restent fermées, avec le contour et le grossissement de la charte, et leur titre de
-        // rangée juste au-dessus. « Suit la carte » : cartes plus petites (bannière de 594 px).
+        // rangée juste au-dessus. Ces modes gardent leurs propres dimensions.
         const int SmallPW = 240, SmallPH = 360, SmallWW = 432, SmallWH = 243;
 
         // Une rangée : « Reprendre » ou un catalogue, avec ce qui en est déjà reçu.
@@ -70,11 +70,11 @@ namespace NativeAIO.Screens
             public int Total;
             public bool Fetched, Fetching, Failed;
             public int Col;
-            public bool Small; // « Suit la carte sélectionnée » : cartes plus petites
+            public bool Small; // dimensions propres à la bannière fixe
             public bool Wide => View == null;
             public int CW => Wide ? (Small ? SmallWW : WW) : (Small ? SmallPW : PW);
             public int CH => Wide ? (Small ? SmallWH : WH) : (Small ? SmallPH : PH);
-            public int Slide => CW + Gap;
+            public int Slide => CW + (Small ? Theme.TileGap : Gap);
         }
 
         class RowView
@@ -220,15 +220,15 @@ namespace NativeAIO.Screens
             {
                 Position = new Position(24, OH - 24 - 80),
                 Size = new Size(OW - 48, 80),
-                PointSize = Theme.SizeHuge,
+                PointSize = 32,
                 TextColor = Color.White,
                 ShadowOffset = new Vector2(2, 2),
                 ShadowColor = new Color(0f, 0f, 0f, 0.9f),
             };
 #pragma warning restore CS0618
-            // Informations et résumé, de la largeur de la carte ; résumé sur 5 lignes au plus.
-            meta = new TextLabel { Position = new Position(0, OH + 16), Size = new Size(DetailsW, 52), PointSize = MetaSize, TextColor = Theme.Text };
-            overview = new TextLabel { Position = new Position(0, OH + 72), Size = new Size(DetailsW, 42 * OverviewLines), PointSize = OverviewSize, MultiLine = true, TextColor = Color.White, Opacity = 0 };
+            // Deux lignes sous l’aperçu, sur la largeur disponible avant la rangée suivante.
+            meta = new TextLabel { Position = new Position(0, OH + 10), Size = new Size(DetailsW, 30), PointSize = MetaSize, TextColor = Theme.Text };
+            overview = new TextLabel { Position = new Position(0, OH + 44), Size = new Size(DetailsW, 27 * OverviewLines), PointSize = OverviewSize, MultiLine = true, TextColor = Color.White, Opacity = 0 };
 
             Load();
             return root;
@@ -626,10 +626,6 @@ namespace NativeAIO.Screens
         // bannière (remontée de 24 px à la demande de l'auteur : cartes trop basses).
         int FollowTop => (hero?.H ?? 0) - 8 - TitleY;
 
-        // Haut de l'image d'une carte fermée dans sa rangée : alignée en bas de la place de la
-        // carte ouverte, ou, quand la bannière suit la carte, juste sous le titre de la rangée.
-        int FrameY(Row row) => follow ? 0 : Bottom - row.CH;
-
         // Bannière qui suit la carte : cartes descendues de ce que la carte regardée gagne en
         // grossissant (×1,06 autour de son centre), pour garder 12 px entre le titre de la rangée
         // et la carte regardée, comme au-dessus de la carte ouverte (remarque de l'auteur).
@@ -645,10 +641,10 @@ namespace NativeAIO.Screens
             var ease = new AlphaFunction(AlphaFunction.BuiltinFunctions.EaseOut);
             vertical?.Stop();
             vertical = new Animation(VerticalMs);
-            int lift = Lift(rows[0]);
-            vertical.AnimateTo(rowsView, "PositionY", (float)(Hero.Height + 8 - TitleY - lift), ease);
+            int inset = HeroInset(rows[0]);
+            vertical.AnimateTo(rowsView, "PositionY", (float)(Hero.Height + 8 - TitleY - inset), ease);
             vertical.AnimateTo(hero.Root, "PositionY", 0f, ease);
-            if (built.TryGetValue(0, out RowView rv0)) PlaceTitle(rv0, lift, vertical, ease);
+            if (built.TryGetValue(0, out RowView first)) PlaceTitle(first, inset, vertical, ease);
             vertical.Play();
             Pump();
             hero.Focus(!side);
@@ -656,15 +652,13 @@ namespace NativeAIO.Screens
             if (hero.Current != null) ArtLayer.Hover(hero.Current);
         }
 
-        // Sous la bannière : titre juste au-dessus des cartes fermées (en bas de la place de la
-        // carte ouverte).
-        static int Lift(Row row) => Bottom - row.CH;
+        // Tant que la bannière a le focus, aucune carte n'est ouverte. Rapprocher
+        // la deuxième rangée comme sur le web (325 px en largeur, 404 px en affiche).
+        static int HeroInset(Row first) => CatalogueH - (first.Wide ? 325 : 404);
 
-        static void PlaceTitle(RowView rv, int lift, Animation anim, AlphaFunction ease)
-        {
-            anim.AnimateTo(rv.Title, "PositionY", (float)(TitleY + lift), ease);
-            if (rv.Sub != null) anim.AnimateTo(rv.Sub, "PositionY", (float)(TitleY - 3 + lift), ease);
-        }
+        // Déplacer toute la première rangée pour garder le titre et les cartes alignés.
+        static void PlaceTitle(RowView rv, int inset, Animation anim, AlphaFunction ease) =>
+            anim.AnimateTo(rv.Root, "PositionY", (float)inset, ease);
 
         string Seconds() => (clock.ElapsedMilliseconds / 1000.0).ToString("0.0");
 
@@ -753,8 +747,7 @@ namespace NativeAIO.Screens
             return (r.View.Name ?? "", kind);
         }
 
-        // Titre en 33 pt blanc (demi-gras comme le web, à juger sur photo), précision en 23 pt
-        // grise, 16 px après, sur la même ligne d'écriture (bas des textes alignés ; la précision
+        // Titre en blanc (demi-gras comme le web), précision en gris, 16 px après, sur la même ligne d'écriture (bas des textes alignés ; la précision
         // remontée de 3 px pour compenser sa plus petite descente, estimé).
         void SetRowTitle(RowView rv, Row row)
         {
@@ -763,7 +756,7 @@ namespace NativeAIO.Screens
             if (sub == null) { rv.Sub?.Hide(); return; }
             if (rv.Sub == null)
             {
-                rv.Sub = new TextLabel { Size = new Size(700, TitleH), PositionY = rv.Title.PositionY - 3, PointSize = RowSubSize, TextColor = Theme.Grey, VerticalAlignment = VerticalAlignment.Bottom };
+                rv.Sub = new TextLabel { Size = new Size(700, TitleH), PositionY = rv.Title.PositionY - 3, PointSize = follow ? RowSubSize : 16, TextColor = Theme.Grey, VerticalAlignment = VerticalAlignment.Bottom };
                 rv.Root.Add(rv.Sub);
             }
             rv.Sub.Text = sub;
@@ -816,10 +809,10 @@ namespace NativeAIO.Screens
             }
             if (rv.Skeleton != null) return;
             rv.Skeleton = new View { Position = new Position(Left, TrackTop(row)) };
-            for (int i = 0; i < Skeletons; i++)
+            for (int i = 0; Left + i * row.Slide < 1920; i++)
                 rv.Skeleton.Add(new View
                 {
-                    Position = new Position(i * row.Slide, FrameY(row)),
+                    Position = new Position(i * row.Slide, 0),
                     Size = new Size(row.CW, row.CH),
                     BackgroundColor = Theme.Placeholder,
                 }.Rounded(Radius(row)));
@@ -836,10 +829,10 @@ namespace NativeAIO.Screens
             {
                 Root = new View { Position = new Position(0, r * RowH), Size = new Size(1920, RowH) },
                 Track = new View { Position = new Position(Left - row.Col * row.Slide, TrackTop(row)) },
-                Title = new TextLabel { Position = new Position(Left, TitleY), Size = new Size(1700, TitleH), PointSize = RowTitleSize, TextColor = Color.White, VerticalAlignment = VerticalAlignment.Bottom, FontStyle = Theme.SemiBold() },
+                Title = new TextLabel { Position = new Position(Left, TitleY), Size = new Size(1700, TitleH), PointSize = follow ? RowTitleSize : Theme.SizeHeading, TextColor = Color.White, VerticalAlignment = VerticalAlignment.Bottom, FontStyle = Theme.SemiBold() },
             };
             rv.Root.Add(rv.Title);
-            if (onHero && r == 0) rv.Title.PositionY = TitleY + Lift(row);
+            if (onHero && r == 0) rv.Root.PositionY = HeroInset(row);
             SetRowTitle(rv, row);
             rv.Root.Add(rv.Track);
             for (int i = 0; i < row.Items.Count; i++) AddCard(row, rv, i);
@@ -863,7 +856,6 @@ namespace NativeAIO.Screens
             }
             card.Frame = new View
             {
-                Position = new Position(0, FrameY(row)),
                 Size = new Size(cw, ch),
                 BackgroundColor = Theme.Placeholder,
                 ClippingMode = ClippingModeType.ClipChildren,
@@ -1043,7 +1035,7 @@ namespace NativeAIO.Screens
             if (k.Dead || Closed) return int.MaxValue;
             int dr = Math.Abs(k.Row - focusRow), dc = k.Col - rows[k.Row].Col;
             if (dr > BuildAround) return int.MaxValue;
-            bool visible = dc >= -1 && dc <= 6;
+            bool visible = dc >= -1 && dc <= (1920 - Left) / rows[k.Row].Slide;
             return dr * 100 + (visible ? dc + 2 : 40 + Math.Abs(dc));
         }
 
@@ -1452,7 +1444,6 @@ namespace NativeAIO.Screens
                 opened.TrailerRing.Hide();
                 opened.LandBox.Hide();
                 opened.Closed?.Show();
-                opened.Frame.Position = new Position(0, FrameY(row));
                 opened.Frame.Size = new Size(row.CW, row.CH);
                 opened.Frame.Rounded(Radius(row));
                 PlaceProgress(opened, row.CW, row.CH, Radius(row));
@@ -1476,7 +1467,7 @@ namespace NativeAIO.Screens
                 {
                     Row row = rows[card.Row];
                     card.Ring = Theme.FocusRing(row.CW, row.CH, Radius(row));
-                    card.Ring.Position = new Position(-Theme.RingOut, FrameY(row) - Theme.RingOut);
+                    card.Ring.Position = new Position(-Theme.RingOut, -Theme.RingOut);
                     card.Root.Add(card.Ring);
                     card.Ring.LowerToBottom();
                 }
@@ -1517,7 +1508,6 @@ namespace NativeAIO.Screens
             openedRow = r;
             openedCol = c;
             EnsureOpenParts(card);
-            card.Frame.Position = new Position(0, 0);
             card.Frame.Size = new Size(OW, OH);
             card.Frame.Rounded(Theme.RadiusLarge);
             PlaceProgress(card, OW, OH, Theme.RadiusLarge);
